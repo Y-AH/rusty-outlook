@@ -2,12 +2,13 @@
 // browser storage, authorization headers, cookie export or redirect following.
 async function (request) {
     if (!["https://outlook.office.com","https://outlook.cloud.microsoft"].includes(location.origin)) return {status: 401};
+    const signal = AbortSignal.timeout(20000);
     let response;
     try {
         response = await fetch(request.path, {
             method: "POST", mode: "same-origin", credentials: "same-origin",
             redirect: "manual", cache: "no-store", referrerPolicy: "no-referrer",
-            signal: AbortSignal.timeout(20000),
+            signal,
             headers: {"Content-Type": "application/json; charset=utf-8",
                       "Action": request.action, ...request.headers},
             body: JSON.stringify(request.body)
@@ -21,6 +22,7 @@ async function (request) {
     try {
         data = await response.json();
     } catch {
+        if (signal.aborted) return {offline: true};
         return {status};
     }
     if (!data || typeof data !== "object") return {status};

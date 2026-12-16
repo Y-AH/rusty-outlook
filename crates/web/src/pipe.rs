@@ -20,6 +20,7 @@ pub(super) struct Pipe {
     socket: BufReader<UnixStream>,
     cancelled: Arc<AtomicBool>,
     serial: u64,
+    page: Option<String>,
     _profile: Profile,
 }
 
@@ -84,8 +85,19 @@ impl Pipe {
             socket: BufReader::new(socket),
             cancelled,
             serial: 0,
+            page: None,
             _profile: profile,
         })
+    }
+
+    pub fn watch_pages(&mut self, target: &str) -> Result<()> {
+        self.page = Some(target.to_owned());
+        self.call(
+            None,
+            "Target.setDiscoverTargets",
+            json!({"discover":true,"filter":[{"type":"page"}]}),
+        )?;
+        Ok(())
     }
 
     pub fn send(&mut self, session: Option<&str>, method: &str, params: Value) -> Result<u64> {
@@ -110,7 +122,12 @@ impl Pipe {
                 return Err(Error::Browser);
             }
             if Instant::now() >= deadline {
-                return Err(Error::Offline);
+                // Never retry on a stream after consuming a partial frame.
+                return Err(if bytes.is_empty() {
+                    Error::Offline
+                } else {
+                    Error::Browser
+                });
             }
             let buf = match self.socket.fill_buf() {
                 Ok([]) => return Err(Error::Browser),
@@ -134,6 +151,12 @@ impl Pipe {
             self.socket.consume(used + usize::from(end.is_some()));
             if end.is_some() {
                 let event: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Browser)?;
+                if event["method"] == "Target.targetCreated"
+                    && event["params"]["targetInfo"]["type"] == "page"
+                    && event["params"]["targetInfo"]["targetId"].as_str() != self.page.as_deref()
+                {
+                    return Err(Error::Browser);
+                }
                 if matches!(
                     event["method"].as_str(),
                     Some("Target.detachedFromTarget" | "Inspector.targetCrashed")

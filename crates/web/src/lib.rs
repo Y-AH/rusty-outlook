@@ -110,6 +110,13 @@ impl<T: Transport> Service<T> {
         let data = self.transport.read(Read::Page(folder, position))?;
         let page = wire::page(&data, folder)?;
         self.verify()?;
+        // All observed condition pages included their boundary. Never
+        // append a shifted or uncorrelated page as if no rows were lost.
+        if let Position::InstanceKey(key) = position
+            && data["Body"]["Conversations"][0]["InstanceKey"].as_str() != Some(key.as_str())
+        {
+            return Err(Error::Checkpoint);
+        }
         Ok(page)
     }
 

@@ -47,7 +47,7 @@ fn status(code: u64) -> Result<()> {
         200 => Ok(()),
         0 | 301 | 302 | 303 | 307 | 308 | 401 | 440 => Err(Error::Expired),
         403 | 451 => Err(Error::AccessDenied),
-        408 | 429 | 500..=599 => Err(Error::Offline),
+        408 | 500..=599 => Err(Error::Offline),
         100..=599 => Err(Error::Http(code as u16)),
         _ => Err(Error::Protocol),
     }
@@ -60,6 +60,16 @@ fn login_document(url: &str) -> bool {
             "https://login.microsoftonline.com" | "https://login.live.com"
         ) && u.username().is_empty()
             && u.password().is_none()
+    })
+}
+
+fn denied(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| {
+        u.query_pairs()
+            .chain(url::form_urlencoded::parse(
+                u.fragment().unwrap_or_default().as_bytes(),
+            ))
+            .any(|(k, v)| k == "error" && v == "access_denied")
     })
 }
 
@@ -96,11 +106,15 @@ impl Browser {
         let deadline = Instant::now() + Duration::from_secs(10);
         let target = loop {
             let result = pipe.call(None, "Target.getTargets", json!({}))?;
-            if let Some(info) = result["targetInfos"].as_array().and_then(|infos| {
-                infos
-                    .iter()
-                    .find(|t| t["type"] == "page" && t["url"] == "about:blank")
-            }) {
+            let mut pages = result["targetInfos"]
+                .as_array()
+                .ok_or(Error::Browser)?
+                .iter()
+                .filter(|t| t["type"] == "page");
+            if let Some(info) = pages.next() {
+                if pages.next().is_some() || info["url"] != "about:blank" {
+                    return Err(Error::Browser);
+                }
                 break field(info, "targetId")?;
             }
             if Instant::now() >= deadline {
@@ -108,6 +122,8 @@ impl Browser {
             }
             std::thread::sleep(Duration::from_millis(50));
         };
+        // Refuse independently opened pages as well as popup targets.
+        pipe.watch_pages(&target)?;
         let result = pipe.call(
             None,
             "Target.attachToTarget",
@@ -182,6 +198,9 @@ impl Browser {
                     if !synthetic && p["responseStatusCode"].is_null() {
                         let url = field(&p["request"], "url")?;
                         let doc = p["resourceType"] == "Document";
+                        if denied(&url) {
+                            return Err(Error::AccessDenied);
+                        }
                         let login = login_document(&url);
                         if doc
                             && (login
@@ -264,10 +283,7 @@ impl Browser {
                 Some("Page.frameNavigated") if p["frame"]["parentId"].is_null() => {
                     let frame = &p["frame"];
                     let url = field(frame, "url")?;
-                    if Url::parse(&url).is_ok_and(|u| {
-                        u.query_pairs()
-                            .any(|(k, v)| k == "error" && v == "access_denied")
-                    }) {
+                    if denied(&url) {
                         return Err(Error::AccessDenied);
                     }
                     if frame["unreachableUrl"].is_string() {
@@ -347,6 +363,12 @@ mod tests {
     #[test]
     fn exact_landing_only() {
         assert!(landing(START));
+        assert!(denied(
+            "https://outlook.office.com/mail/#error=access_denied"
+        ));
+        assert!(denied(
+            "https://login.microsoftonline.com/?error=access_denied"
+        ));
         assert!(!callback("https://evil.invalid/mail/oauthRedirect.html"));
         assert!(!login_document("https://login.live.com.evil.invalid"));
         assert!(login_document("https://login.microsoftonline.com/"));
@@ -373,9 +395,10 @@ mod tests {
         for code in [0, 302, 401, 440] {
             assert_eq!(status(code), Err(Error::Expired));
         }
-        for code in [408, 429, 503] {
+        for code in [408, 503] {
             assert_eq!(status(code), Err(Error::Offline));
         }
+        assert_eq!(status(429), Err(Error::Http(429)));
         assert_eq!(status(417), Err(Error::Http(417)));
     }
 
@@ -398,10 +421,18 @@ mod tests {
             use crate::tests::{page, startup, thread};
             let mut settings = startup();
             settings["owaUserConfig"]["unrelated"] = json!("omit");
+            settings["findFolders"]["Body"]["ResponseMessages"]["Items"][0]["RootFolder"]["Folders"]
+                [2]["ParentFolderId"] = json!({"Id":"Root"});
+            let counts = crate::tests::single(
+                json!({"RootFolder":{"Folders":[{"FolderId":{"Id":"In"},"UnreadCount":9}]}}),
+            );
             let replies = json!([
                 ["StartupData", settings],
                 ["StartupData", settings],
                 ["FindConversation", page()],
+                ["StartupData", settings],
+                ["StartupData", settings],
+                ["FindFolder", counts],
                 ["StartupData", settings],
                 ["GetConversationItems", thread()],
                 ["GetItem", crate::tests::items()],
@@ -418,6 +449,7 @@ mod tests {
                             : "/owa/service.svc?action=" + action + "&app=Mail";
                         if (options.redirect !== 'manual' || options.mode !== 'same-origin'
                             || options.credentials !== 'same-origin' || options.method !== 'POST'
+                            || options.cache !== 'no-store' || options.referrerPolicy !== 'no-referrer'
                             || options.headers.Action !== action || path !== expected) throw Error();
                         return new Response(JSON.stringify(data));
                     };
@@ -428,9 +460,15 @@ mod tests {
             let (mut service, inbox) = crate::Service::connect(browser).unwrap();
             let folder = inbox.mail.active_folder().unwrap();
             assert_eq!(folder.rows().len(), 2);
+            assert_eq!(service.folders().unwrap()[0].unread, Some(9));
             let messages = service.thread(&folder.rows()[0].id, None, &[]).unwrap();
+            assert_eq!(messages.nodes[0].items.len(), 3);
             assert_eq!(messages.items.len(), 3);
             assert!(folder.rows()[0].unread.is_unread_in_folder());
+            // An extra page must stop the session, even when it is blank.
+            let pipe = &mut service.transport.pipe;
+            let result = pipe.call(None, "Target.createTarget", json!({"url":"about:blank"}));
+            assert!(result.is_err() || service.transport.alive().is_err());
         }
         Profile::at(&root).unwrap().remove().unwrap();
     }

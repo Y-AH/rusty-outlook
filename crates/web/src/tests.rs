@@ -20,7 +20,7 @@ pub(super) fn startup() -> Value {
     })
 }
 
-fn single(mut message: Value) -> Value {
+pub(super) fn single(mut message: Value) -> Value {
     message["ResponseClass"] = json!("Success");
     message["ResponseCode"] = json!("NoError");
     json!({"Body":{"ResponseMessages":{"Items":[message]}}})
@@ -338,4 +338,54 @@ fn malformed_nodes_and_unknown_item_kinds_are_distinct() {
     data["Body"]["ResponseMessages"]["Items"][0]["Conversation"]["ConversationNodes"][0]["Items"]
         [0]["__type"] = json!("FutureKind");
     assert_eq!(wire::thread(&data, &id).unwrap().unsupported, 2);
+}
+
+#[test]
+fn shifted_condition_boundary_requires_replacement() {
+    let mut data = page();
+    data["Body"]["Conversations"][0]["InstanceKey"] = json!("Ab");
+    let fake = Fake(vec![("FindConversation", data), ("StartupData", startup())].into_iter());
+    let mut service = Service {
+        identity: wire::identity(&startup()).unwrap(),
+        transport: fake,
+    };
+    assert!(matches!(
+        service.page(&"In".parse().unwrap(), &Position::InstanceKey("ab".into())),
+        Err(Error::Checkpoint)
+    ));
+}
+
+#[test]
+fn missing_bodies_are_requested_in_bounded_batches() {
+    struct Batches(Vec<usize>);
+    impl Transport for Batches {
+        fn read(&mut self, read: Read<'_>) -> Result<Value> {
+            match read {
+                Read::Startup => Ok(startup()),
+                Read::Thread(..) => {
+                    let items=(0..101).map(|n|json!({"__type":"Message:#Exchange","ItemId":{"Id":format!("i{n}")}})).collect::<Vec<_>>();
+                    Ok(single(
+                        json!({"Conversation":{"ConversationId":{"Id":"Ab"},"ConversationNodes":[{"Items":items}]}}),
+                    ))
+                }
+                Read::Items(ids) => {
+                    self.0.push(ids.len());
+                    let items=ids.iter().map(|id|json!({"__type":"Message:#Exchange","ItemId":{"Id":id.as_str()},"NormalizedBody":{"BodyType":"Text","Value":"ok"}})).collect::<Vec<_>>();
+                    Ok(single(json!({"Items":items})))
+                }
+                _ => panic!("unexpected read"),
+            }
+        }
+    }
+    let mut service = Service {
+        identity: wire::identity(&startup()).unwrap(),
+        transport: Batches(Vec::new()),
+    };
+    let messages = service.thread(&"Ab".parse().unwrap(), None, &[]).unwrap();
+    assert_eq!(service.transport.0, [10; 10]);
+    assert!(messages.truncated);
+    let mut thread = outlook_core::Thread::default();
+    thread.apply(messages);
+    assert_eq!(thread.cached_bodies().len(), 100);
+    assert_eq!(thread.items().len(), 101);
 }
