@@ -59,8 +59,9 @@ fn lunch() -> Conversation {
     )
 }
 
-pub fn mailbox() -> Mailbox {
-    let mut mail = Mailbox::new("demo".parse().unwrap(), "primary".parse().unwrap());
+pub fn mailbox(second: bool) -> Mailbox {
+    let account = if second { "demo-2" } else { "demo" };
+    let mut mail = Mailbox::new(account.parse().unwrap(), "primary".parse().unwrap());
     for (id, name, unread) in [
         ("inbox", "Inbox", 3),
         ("studio", "Studio", 2),
@@ -80,8 +81,36 @@ pub fn mailbox() -> Mailbox {
         });
     }
 
-    load_pages(&mut mail);
-    load_threads(&mut mail);
+    if second {
+        for folder in ["inbox", "studio", "archive", "sent", "deleted"] {
+            let id = folder.parse().unwrap();
+            mail.merge_folder(FolderUpdate {
+                id,
+                name: None,
+                parent: Change::Omitted,
+                unread: Some(u32::from(folder == "inbox")),
+            });
+            mail.select_folder(&folder.parse().unwrap());
+            let rows = if folder == "inbox" {
+                vec![row(
+                    "design",
+                    "ريم سالم",
+                    "موعد اجتماع الفريق",
+                    (10, 30),
+                    (1, 1),
+                    "الاجتماع يوم الأحد في Studio 2. ",
+                )]
+            } else {
+                vec![]
+            };
+            page(&mut mail, rows, None);
+        }
+        mail.thread_mut("design".parse().unwrap()).merge([Ok(message("d1","inbox","ريم سالم","مرحباً نورة،\n\nالاجتماع يوم الأحد في Studio 2 الساعة 10:30.\n\nPlease bring the final sketches.\n\nشكراً،\nريم"))]);
+    } else {
+        load_pages(&mut mail);
+        load_threads(&mut mail);
+    }
+    mail.thread_mut(DESIGN.parse().unwrap()).sync_state = Some("demo-1".into());
     mail.select_folder(&"inbox".parse().unwrap());
     mail
 }
@@ -165,18 +194,34 @@ fn load_pages(mail: &mut Mailbox) {
         None,
     );
     mail.select_folder(&"archive".parse().unwrap());
-    page(
-        mail,
-        vec![row(
-            "paper",
-            "Noura Salim",
-            "Paper samples",
-            (8, 0),
+    let mut archive = vec![row(
+        "paper",
+        "Noura Salim",
+        "Paper samples",
+        (8, 0),
+        (0, 0),
+        "The uncoated stock is my favorite.",
+    )];
+    for n in 1..=100 {
+        let id = format!("archive-{n}");
+        let subject = format!("Studio journal · {n:03}");
+        let text = "ملخص أسبوع التصميم — Studio notes";
+        archive.push(row(
+            &id,
+            "Lina Omar",
+            &subject,
+            (7, 59 - n % 60),
             (0, 0),
-            "The uncoated stock is my favorite.",
-        )],
-        None,
-    );
+            text,
+        ));
+        mail.thread_mut(id.parse().unwrap()).merge([Ok(message(
+            &id,
+            "archive",
+            "Lina Omar",
+            text,
+        ))]);
+    }
+    page(mail, archive, None);
     mail.select_folder(&"deleted".parse().unwrap());
     page(mail, vec![], None);
 }
@@ -229,7 +274,7 @@ fn load_threads(mail: &mut Mailbox) {
         sender: Some("North Gallery".into()),
         preview: Some("Join us on Friday for the opening of Tidal Forms.".into()),
         unique_body: Change::Set(Body::Html(
-            r#"<p>Join us on Friday for the opening of Tidal Forms.</p><img src="https://track.invalid/open?id=42">"#.into(),
+            r#"<p>Join us on Friday for the opening of Tidal Forms.</p><img src="https://track.invalid/open?id=42"><link rel="stylesheet" href="https://track.invalid/style"><style>@font-face{src:url(https://track.invalid/font)}</style><script src="https://track.invalid/script"></script><iframe src="https://track.invalid/frame"></iframe><a href="https://track.invalid/preview">Link</a>"#.into(),
         )),
         normalized_body: Change::Omitted,
     };
@@ -269,16 +314,20 @@ fn load_threads(mail: &mut Mailbox) {
 }
 
 #[cfg(any(feature = "desktop", test))]
-pub fn retry(thread: &mut outlook_core::Thread) {
-    if !thread.failed().iter().any(|id| id.as_str() == "p2") {
-        return;
+pub fn retry(thread: &outlook_core::Thread) -> outlook_core::Messages {
+    let mut updates = outlook_core::Messages {
+        sync_state: thread.sync_state.clone(),
+        ..Default::default()
+    };
+    if thread.failed().iter().any(|id| id.as_str() == "p2") {
+        updates.items.push(message(
+            "p2",
+            "sent",
+            "You",
+            "Please check the cover color when the proofs arrive.",
+        ));
     }
-    thread.merge([Ok(message(
-        "p2",
-        "sent",
-        "You",
-        "Please check the cover color when the proofs arrive.",
-    ))]);
+    updates
 }
 
 #[cfg(test)]
@@ -288,7 +337,7 @@ mod tests {
 
     #[test]
     fn opening_a_cross_folder_thread_preserves_both_list_summaries() {
-        let mut mail = mailbox();
+        let mut mail = mailbox(false);
         let inbox = mail.active_folder().unwrap();
         assert_eq!(inbox.rows().len(), 6);
         let id = inbox.rows()[0].id.clone();
@@ -314,10 +363,11 @@ mod tests {
 
     #[test]
     fn retry_recovers_only_the_missing_message() {
-        let mut mail = mailbox();
+        let mut mail = mailbox(false);
         let id = PROOF.parse().unwrap();
         assert_eq!(mail.thread(&id).unwrap().failed().len(), 1);
-        retry(mail.thread_mut(id.clone()));
+        let messages = retry(mail.thread(&id).unwrap());
+        mail.thread_mut(id.clone()).apply(messages);
         let thread = mail.thread(&id).unwrap();
         assert!(thread.failed().is_empty());
         assert_eq!(thread.items().len(), 2);

@@ -54,19 +54,40 @@ page and identity check. Start with no selected live conversation. A click,
 Enter or Down requests the first selected thread. Coalesce repeated selections,
 show unsupported or truncated content, and leave unread counts untouched.
 Opening a different folder starts its first page on demand. Load more uses
-the server offset with the same stale-page rules as the demo.
+the instance key when available or the server offset with the same stale-page rules as the demo.
 
-A failed connection, sign-out or retry drops the in-memory mailbox. Ignore
+A terminal session failure, sign-out or reconnect drops the in-memory mailbox. Ignore
 replies from a superseded worker, including a pending Inbox. The
 [reader model tests](../../crates/app/src/live.rs) exercise late results,
 duplicate selection and unread preservation with synthetic data. Live effects
 are still unverified.
 
+## Synthetic persistence and synchronization
+
+The worker stages the requested folder, page and optional selected thread on
+a private candidate. A monotonically increasing request serial invalidates
+queued work and late replies. A new worker also changes the session generation.
+Folder switches cancel pending work. Escape cancels publication and retries.
+Closing a worker interrupts the Chromium pipe. A running browser call may
+finish before the next command. Only transient reads are retried, up to two
+times after 250 and 500 ms. A connection failure, authorization refusal,
+expiry or failed identity check clears the live view. A temporary offline
+read keeps the previous view marked stale until the next identity check.
+Manual refresh requests the first page and selected thread again. Checkpoints
+for incomplete threads cannot advance. A first-page replacement can remove a
+selection outside that page. Other cached threads remain available in memory.
+
+The [store](../../crates/store/src/lib.rs) persists only synthetic snapshots.
+A database error leaves the previous snapshot intact. Reopen in offline mode
+without generating mail. The [restart tests](../../crates/store/src/tests.rs)
+cover migration, cursor history, mixed bodies, scope isolation, logical removal
+and aborted commits. [ADR 0002](../adr/0002-mailbox-cache-and-sync.md)
+limits this design to synthetic mail.
+
 ## Remaining cases
 
 | Case | Input | Expected result |
 |---|---|---|
-| Restart | The process stops during a refresh. | Resume from the last committed checkpoint with matching data. |
 | Inline reuse | Two body references point to the same inline resource. | Share the fetch within the same mailbox and message context. |
 | Untrusted body | HTML includes scripts, an external image and an inline image. | Block execution and remote loading. Resolve the known inline attachment locally. |
 | Ambiguous send | The transport times out after a send starts. | Show an uncertain outcome and reconcile before any repeat attempt. |

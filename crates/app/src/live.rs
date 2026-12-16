@@ -1,45 +1,85 @@
-//! One serial worker per connection. GPUI never waits on a network operation.
-//! Dropping the worker cancels the pipe, joins Chromium and drops queued mail.
+//! One serial worker owns the provider, mailbox and optional synthetic store.
+//! Cancellation closes a live pipe on shutdown. Switching views supersedes
+//! outstanding work without interrupting a framed Chromium response.
+use crate::{
+    demo,
+    synthetic::{Config, Failure, Provider, Scenario},
+};
+use outlook_core::{
+    Change, ConversationId, FolderId, FolderUpdate, Mailbox, Page, PageOutcome, Position,
+};
+use outlook_web::{Error, Session, State};
 use std::{
-    collections::{HashMap, HashSet},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
-use outlook_core::{ConversationId, Mailbox, PageRequest};
-use outlook_web::{Error, Inbox, Messages, Page, Session, State};
-
-pub enum Request {
-    Page(PageRequest),
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    More,
     Thread(ConversationId),
+    Refresh(Option<ConversationId>),
+}
+
+struct Request {
+    serial: u64,
+    folder: FolderId,
+    action: Action,
 }
 
 pub enum Update {
-    Connected(Inbox),
-    Page(PageRequest, Page),
-    Thread(ConversationId, Messages),
+    Snapshot {
+        serial: u64,
+        mail: Box<Mailbox>,
+        address: String,
+        status: &'static str,
+    },
+    Stale(u64, &'static str),
     Failed(Error),
+    Unavailable(Failure),
+}
+
+#[derive(Default)]
+struct Cancellation {
+    stop: Arc<AtomicBool>,
+    serial: AtomicU64,
+}
+
+impl Cancellation {
+    fn current(&self, id: u64) -> bool {
+        !self.stop.load(Ordering::Acquire) && self.serial.load(Ordering::Acquire) == id
+    }
+
+    fn pause(&self, id: u64, ticks: usize) -> bool {
+        for _ in 0..ticks {
+            if !self.current(id) {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        self.current(id)
+    }
 }
 
 pub struct Worker {
     commands: mpsc::Sender<Request>,
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<Cancellation>,
     join: Option<thread::JoinHandle<()>>,
 }
 
 impl Worker {
-    pub fn start() -> (Self, async_channel::Receiver<Update>) {
+    pub fn start(config: Option<Config>) -> (Self, async_channel::Receiver<Update>) {
         let (commands, incoming) = mpsc::channel();
         let (updates, receiver) = async_channel::unbounded();
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(Cancellation::default());
         let stop = cancel.clone();
         let join = thread::spawn(move || {
-            if let Err(error) = run(stop, incoming, &updates) {
+            if let Err(error) = run(config, &stop, incoming, &updates) {
                 let _ = updates.send_blocking(Update::Failed(error));
             }
         });
@@ -53,65 +93,327 @@ impl Worker {
         )
     }
 
-    pub fn request(&self, command: Request) {
-        let _ = self.commands.send(command);
+    pub fn invalidate(&self) -> u64 {
+        self.cancel.serial.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn request(&self, folder: FolderId, action: Action) -> u64 {
+        let serial = self.invalidate();
+        let _ = self.commands.send(Request {
+            serial,
+            folder,
+            action,
+        });
+        serial
     }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel.stop.store(true, Ordering::Release);
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
     }
 }
 
+enum Source {
+    Browser(Box<Session>),
+    Synthetic(Provider),
+}
+
+impl Source {
+    fn page(&mut self, folder: &FolderId, position: &Position) -> Result<Page, Error> {
+        match self {
+            Self::Browser(session) => session.page(folder, position),
+            Self::Synthetic(provider) => {
+                let mail = demo::mailbox(provider.config.second);
+                let folder = mail.folder(folder).ok_or(Error::Protocol)?;
+                Ok(Page {
+                    rows: folder.rows().to_vec(),
+                    next: None,
+                })
+            }
+        }
+    }
+
+    fn folders(&mut self) -> Result<Vec<FolderUpdate>, Error> {
+        match self {
+            Self::Browser(session) => session.folders(),
+            Self::Synthetic(provider) => Ok(demo::mailbox(provider.config.second)
+                .folders()
+                .iter()
+                .map(|f| FolderUpdate {
+                    id: f.id.clone(),
+                    unread: f.unread,
+                    name: None,
+                    parent: Change::Omitted,
+                })
+                .collect()),
+        }
+    }
+
+    fn thread(&mut self, mail: &mut Mailbox, id: &ConversationId) -> Result<(), Error> {
+        if !mail
+            .active_folder()
+            .is_some_and(|folder| folder.rows().iter().any(|r| &r.id == id))
+        {
+            return Ok(());
+        }
+        let thread = mail.thread_mut(id.clone());
+        let messages = match self {
+            Self::Browser(session) => {
+                session.thread(id, thread.sync_state.as_deref(), &thread.cached_bodies())?
+            }
+            Self::Synthetic(_) => demo::retry(thread),
+        };
+        thread.apply(messages);
+        Ok(())
+    }
+
+    fn apply(&mut self, mail: &mut Mailbox, request: &Request) -> Result<&'static str, Error> {
+        if !mail.select_folder(&request.folder) {
+            return Err(Error::Identity);
+        }
+        let mut outcome = PageOutcome::Applied;
+        let mut status = "Up to date";
+        match &request.action {
+            Action::More => {
+                if let Some(page_request) = mail.next_page() {
+                    let page = self.page(&request.folder, page_request.position());
+                    outcome = match page {
+                        Err(Error::Checkpoint)
+                            if *page_request.position() != Position::Offset(0) =>
+                        {
+                            let page = self.page(&request.folder, &Position::Offset(0))?;
+                            mail.replace_page(page.rows, page.next)
+                        }
+                        result => {
+                            let page = result?;
+                            if *page_request.position() == Position::Offset(0) {
+                                mail.replace_page(page.rows, page.next)
+                            } else {
+                                mail.merge_page(&page_request, page.rows, page.next)
+                            }
+                        }
+                    };
+                }
+            }
+            Action::Refresh(selected) => {
+                for update in self.folders()? {
+                    mail.merge_folder(update);
+                }
+                let page = self.page(&request.folder, &Position::Offset(0))?;
+                outcome = mail.replace_page(page.rows, page.next);
+                if let Some(id) = selected {
+                    self.thread(mail, id)?;
+                }
+            }
+            Action::Thread(id) => self.thread(mail, id)?,
+        }
+        if outcome == PageOutcome::Stalled {
+            status = "Paging stalled · Refresh to restart";
+        }
+        if let Action::Thread(id) | Action::Refresh(Some(id)) = &request.action
+            && mail
+                .thread(id)
+                .is_some_and(|t| t.truncated || t.unsupported > 0 || !t.failed().is_empty())
+        {
+            status = "Partial conversation";
+        }
+        if matches!(request.action, Action::Refresh(_)) && outcome == PageOutcome::Applied {
+            mail.synced_at = Some(SystemTime::now());
+        }
+        Ok(status)
+    }
+}
+
 fn run(
-    stop: Arc<AtomicBool>,
+    config: Option<Config>,
+    cancel: &Cancellation,
     commands: mpsc::Receiver<Request>,
     updates: &async_channel::Sender<Update>,
 ) -> Result<(), Error> {
-    let (mut session, inbox) = Session::connect(stop.clone())?;
-    if updates.send_blocking(Update::Connected(inbox)).is_err() {
+    let (mut source, mut mail, address, status) = if let Some(config) = config {
+        let status = match config.scenario {
+            Scenario::Expired => return Err(Error::Expired),
+            Scenario::Denied => return Err(Error::AccessDenied),
+            Scenario::Offline => "Offline · Saved mail",
+            Scenario::Interrupted => "Interrupted · Last snapshot",
+            Scenario::Partial => "Partial · Open Field guide proofs",
+            _ => "Up to date",
+        };
+        let mut provider = match Provider::open(config) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = updates.send_blocking(Update::Unavailable(e));
+                return Ok(());
+            }
+        };
+        let mail = match provider.start() {
+            Ok(mail) => mail,
+            Err(e) => {
+                let _ = updates.send_blocking(Update::Unavailable(e));
+                return Ok(());
+            }
+        };
+        let name = if config.second { "Noura" } else { "Alex" };
+        let mode = if config.persistent { "SQLite" } else { "Demo" };
+        (
+            Source::Synthetic(provider),
+            mail,
+            format!("{mode} · {name}"),
+            status,
+        )
+    } else {
+        let (session, mut inbox) = Session::connect(cancel.stop.clone())?;
+        inbox.mail.synced_at = Some(SystemTime::now());
+        (
+            Source::Browser(Box::new(session)),
+            inbox.mail,
+            inbox.address,
+            "Connected",
+        )
+    };
+    let snapshot = |serial, mail: &Mailbox, status| {
+        updates.send_blocking(Update::Snapshot {
+            serial,
+            mail: Box::new(mail.clone()),
+            address: address.clone(),
+            status,
+        })
+    };
+    if snapshot(0, &mail, status).is_err() {
         return Ok(());
     }
     let mut checked = Instant::now();
     let mut verified = checked;
-    while !stop.load(Ordering::Relaxed) {
-        let request = match commands.recv_timeout(Duration::from_millis(150)) {
+    while !cancel.stop.load(Ordering::Acquire) {
+        let request = match commands.recv_timeout(Duration::from_millis(100)) {
             Ok(request) => request,
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {
-                if checked.elapsed() >= Duration::from_secs(3) {
-                    session.check()?;
-                    checked = Instant::now();
-                }
-                if verified.elapsed() >= Duration::from_secs(120) {
-                    session.verify()?;
-                    verified = Instant::now();
+                if let Source::Browser(session) = &mut source {
+                    if checked.elapsed() >= Duration::from_secs(3) {
+                        session.check()?;
+                        checked = Instant::now();
+                    }
+                    if verified.elapsed() >= Duration::from_secs(120) {
+                        session.verify()?;
+                        verified = Instant::now();
+                    }
                 }
                 continue;
             }
         };
-        let update = match request {
-            Request::Page(request) => {
-                let page = session.page(request.folder(), request.position())?;
-                Update::Page(request, page)
+        let id = request.serial;
+        if !cancel.current(id) {
+            continue;
+        }
+        let scenario = config.map(|c| c.scenario);
+        if scenario == Some(Scenario::Slow) && !cancel.pause(id, 100) {
+            continue;
+        }
+        for attempt in 0..3 {
+            if !cancel.current(id) {
+                break;
             }
-            Request::Thread(id) => {
-                let messages = session.thread(&id, None, &[])?;
-                Update::Thread(id, messages)
+            let mut candidate = mail.clone();
+            let result = match scenario {
+                Some(Scenario::Network | Scenario::Offline) => Err(Error::Offline),
+                _ => source.apply(&mut candidate, &request),
+            };
+            let status = match result {
+                Err(Error::Offline) if scenario != Some(Scenario::Offline) && attempt < 2 => {
+                    if !cancel.pause(id, 10 << attempt) {
+                        break;
+                    }
+                    continue;
+                }
+                Err(Error::Offline) => {
+                    let _ = updates.send_blocking(Update::Stale(id, "Offline · Showing last sync"));
+                    break;
+                }
+                other => other?,
+            };
+            verified = Instant::now();
+            if !cancel.current(id) {
+                break;
             }
-        };
-        verified = Instant::now();
-        if updates.send_blocking(update).is_err() {
+            if scenario == Some(Scenario::Interrupted) {
+                let _ = updates.send_blocking(Update::Stale(id, "Interrupted · Last snapshot"));
+                break;
+            }
+            if let Source::Synthetic(provider) = &mut source
+                && provider.save(&candidate).is_err()
+            {
+                let _ =
+                    updates.send_blocking(Update::Stale(id, "Storage error · Showing last sync"));
+                break;
+            }
+            mail = candidate;
+            if snapshot(id, &mail, status).is_err() {
+                return Ok(());
+            }
             break;
         }
     }
     Ok(())
 }
 
+#[derive(Default)]
+pub struct Model {
+    pub mail: Option<Mailbox>,
+    pub state: Option<State>,
+    pub address: String,
+    pub generation: u64,
+    pub serial: u64,
+    pub pending: Option<Action>,
+    pub status: &'static str,
+}
+
+impl Model {
+    pub fn reset(&mut self, state: State) {
+        *self = Self {
+            state: Some(state),
+            generation: self.generation + 1,
+            ..Default::default()
+        };
+    }
+
+    pub fn apply(&mut self, generation: u64, update: Update) {
+        if self.generation != generation {
+            return;
+        }
+        match update {
+            Update::Failed(error) => self.reset(State::Failed(error)),
+            Update::Unavailable(reason) => {
+                self.reset(State::SignedOut);
+                self.status = match reason {
+                    Failure::Storage => "Could not open the demo database.",
+                    Failure::Empty => "No saved mail. Run --demo-persistent first.",
+                };
+            }
+            Update::Snapshot {
+                serial,
+                mail,
+                address,
+                status,
+            } if self.serial == serial => {
+                self.mail = Some(*mail);
+                self.address = address;
+                self.status = status;
+                self.pending = None;
+                self.state = Some(State::Connected);
+            }
+            Update::Stale(serial, status) if self.serial == serial => {
+                self.pending = None;
+                self.status = status;
+            }
+            _ => (),
+        }
+    }
+}
 pub fn description(state: State) -> &'static str {
     match state {
         State::SignedOut => "Signed out of Rusty Outlook on this device.",
@@ -143,226 +445,113 @@ pub fn description(state: State) -> &'static str {
     }
 }
 
-/// The event generation invalidates even an already queued reply from an
-/// earlier worker. PageRequest independently protects folder switches.
-#[derive(Default)]
-pub struct Model {
-    pub mail: Option<Mailbox>,
-    pub state: Option<State>,
-    pub address: String,
-    pub generation: u64,
-    pub page: Option<PageRequest>,
-    pending: HashSet<ConversationId>,
-    pub notes: HashMap<ConversationId, String>,
-}
-
-impl Model {
-    pub fn new(mail: Option<Mailbox>) -> Self {
-        Self {
-            mail,
-            ..Default::default()
-        }
-    }
-
-    pub fn reset(&mut self, state: State) {
-        *self = Self {
-            state: Some(state),
-            generation: self.generation + 1,
-            ..Self::default()
-        };
-    }
-
-    pub fn apply(&mut self, generation: u64, update: Update) {
-        if self.generation != generation {
-            return;
-        }
-        match update {
-            Update::Connected(inbox) => {
-                self.address = inbox.address;
-                self.mail = Some(inbox.mail);
-                self.state = Some(State::Connected);
-            }
-            Update::Failed(error) => self.reset(State::Failed(error)),
-            Update::Page(request, page) => {
-                if self.page.as_ref() == Some(&request) {
-                    self.page = None;
-                }
-                if let Some(mail) = &mut self.mail {
-                    mail.merge_page(&request, page.rows, page.next);
-                }
-            }
-            Update::Thread(id, messages) => {
-                self.pending.remove(&id);
-                if let Some(mail) = &mut self.mail {
-                    let mut note = Vec::new();
-                    if messages.unsupported > 0 {
-                        note.push(format!("{} unsupported", messages.unsupported));
-                    }
-                    if messages.truncated {
-                        note.push("Partial thread".into());
-                    }
-                    if !note.is_empty() {
-                        self.notes.insert(id.clone(), note.join(" · "));
-                    }
-                    mail.thread_mut(id).merge(
-                        messages
-                            .items
-                            .into_iter()
-                            .map(Ok)
-                            .chain(messages.failed.into_iter().map(Err)),
-                    );
-                }
-            }
-        }
-    }
-
-    pub fn thread_request(&mut self, index: usize) -> Option<Request> {
-        let mail = self.mail.as_ref()?;
-        let id = mail.active_folder()?.rows().get(index)?.id.clone();
-        if self.state != Some(State::Connected)
-            || mail.thread(&id).is_some()
-            || !self.pending.insert(id.clone())
-        {
-            return None;
-        }
-        Some(Request::Thread(id))
-    }
-
-    pub fn page_request(&mut self) -> Option<Request> {
-        let request = self.mail.as_ref()?.next_page()?;
-        if self.state != Some(State::Connected) || self.page.as_ref() == Some(&request) {
-            return None;
-        }
-        self.page = Some(request.clone());
-        Some(Request::Page(request))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::demo;
 
-    fn connected() -> Update {
-        Update::Connected(Inbox {
-            address: "reader@example.invalid".into(),
-            mail: demo::mailbox(),
-        })
+    fn start(name: &str) -> (Worker, async_channel::Receiver<Update>, Model) {
+        let (worker, updates) = Worker::start(Some(Config::parse(false, name).unwrap()));
+        let mut model = Model::default();
+        model.apply(0, updates.recv_blocking().unwrap());
+        (worker, updates, model)
     }
 
     #[test]
-    fn queued_mail_cannot_reopen_a_signed_out_or_failed_session() {
-        let mut model = Model::default();
-        model.reset(State::AwaitingInteraction);
-        model.apply(1, connected());
-        assert_eq!(model.state, Some(State::Connected));
+    fn late_delivery_after_sign_out_or_folder_switch_is_ignored() {
+        let (worker, updates, mut model) = start("");
+        let request = worker.request("inbox".parse().unwrap(), Action::Refresh(None));
+        let late = updates.recv_blocking().unwrap();
+        model
+            .mail
+            .as_mut()
+            .unwrap()
+            .select_folder(&"studio".parse().unwrap());
+        model.serial = worker.invalidate();
+        assert!(model.serial > request);
+        model.apply(0, late);
+        assert_eq!(
+            model
+                .mail
+                .as_ref()
+                .unwrap()
+                .active_folder()
+                .unwrap()
+                .id
+                .as_str(),
+            "studio"
+        );
         model.reset(State::SignedOut);
-        model.apply(1, connected());
+        model.apply(
+            0,
+            Update::Snapshot {
+                serial: 0,
+                mail: Box::new(demo::mailbox(false)),
+                address: "stale".into(),
+                status: "late",
+            },
+        );
         assert!(model.mail.is_none());
         assert!(model.address.is_empty());
-        model.reset(State::AwaitingInteraction);
-        model.apply(3, connected());
-        model.apply(3, Update::Failed(Error::Expired));
-        model.apply(3, connected());
-        assert!(model.mail.is_none());
-        assert_eq!(model.state, Some(State::Failed(Error::Expired)));
     }
 
     #[test]
-    fn an_unread_row_requests_one_thread_and_keeps_counts_on_completion() {
-        use outlook_core::{Change, Conversation, FolderUpdate, UnreadCounts};
-        let mut model = Model::default();
-        model.apply(0, connected());
-        let mail = model.mail.as_mut().unwrap();
-        let id = "other".parse().unwrap();
-        mail.merge_folder(FolderUpdate {
-            id,
-            name: None,
-            parent: Change::Omitted,
-            unread: Some(1),
-        });
-        mail.select_folder(&"other".parse().unwrap());
-        let request = mail.next_page().unwrap();
-        mail.merge_page(
-            &request,
-            [Conversation {
-                id: "opaque".parse().unwrap(),
-                subject: "Test".into(),
-                sender: "Test".into(),
-                received_at: std::time::UNIX_EPOCH,
-                preview: String::new(),
-                unread: UnreadCounts {
-                    in_folder: 1,
-                    global: 3,
-                },
-                has_attachments: false,
-            }],
-            None,
+    fn partial_retry_and_refresh_preserve_unread_and_other_items() {
+        let (worker, updates, mut model) = start("partial");
+        let id: ConversationId = "proof".parse().unwrap();
+        assert_eq!(
+            model
+                .mail
+                .as_ref()
+                .unwrap()
+                .thread(&id)
+                .unwrap()
+                .failed()
+                .len(),
+            1
         );
-        let Some(Request::Thread(id)) = model.thread_request(0) else {
-            panic!()
-        };
-        assert!(model.thread_request(0).is_none());
-        model.apply(
-            0,
-            Update::Thread(
-                id.clone(),
-                Messages {
-                    items: vec![],
-                    unsupported: 1,
-                    truncated: true,
-                    ..Default::default()
-                },
-            ),
-        );
-        assert!(model.notes[&id].contains("unsupported"));
-        assert!(model.thread_request(0).is_none());
-        let folder = model.mail.as_ref().unwrap().active_folder().unwrap();
-        assert_eq!(folder.unread, Some(1));
-        assert!(folder.rows()[0].unread.is_unread_in_folder());
-    }
-
-    #[test]
-    fn late_page_after_switch_does_not_clear_newer_request() {
-        let mut model = Model::default();
-        model.apply(0, connected());
-        for name in ["first", "second"] {
-            let mail = model.mail.as_mut().unwrap();
-            let id = name.parse().unwrap();
-            mail.merge_folder(outlook_core::FolderUpdate {
-                id,
-                name: None,
-                parent: outlook_core::Change::Omitted,
-                unread: None,
-            });
+        for action in [
+            Action::Thread(id.clone()),
+            Action::Refresh(Some(id.clone())),
+        ] {
+            model.serial = worker.request("inbox".parse().unwrap(), action);
+            model.apply(0, updates.recv_blocking().unwrap());
+            let mail = model.mail.as_ref().unwrap();
+            assert_eq!(mail.active_folder().unwrap().unread, Some(3));
+            assert!(
+                mail.active_folder().unwrap().rows()[2]
+                    .unread
+                    .is_unread_in_folder()
+            );
+            assert_eq!(mail.thread(&id).unwrap().items().len(), 2);
+            assert!(mail.thread(&id).unwrap().failed().is_empty());
         }
-        model
-            .mail
-            .as_mut()
-            .unwrap()
-            .select_folder(&"first".parse().unwrap());
-        let Some(Request::Page(first)) = model.page_request() else {
-            panic!()
-        };
-        assert!(model.page_request().is_none());
-        model
-            .mail
-            .as_mut()
-            .unwrap()
-            .select_folder(&"second".parse().unwrap());
-        let Some(Request::Page(second)) = model.page_request() else {
-            panic!()
-        };
-        model.apply(
-            0,
-            Update::Page(
-                first,
-                Page {
-                    rows: vec![],
-                    next: None,
-                },
-            ),
-        );
-        assert_eq!(model.page, Some(second));
+    }
+
+    #[test]
+    fn interruption_offline_and_exhausted_retries_keep_last_success() {
+        for scenario in ["interrupted", "network", "offline"] {
+            let (worker, updates, mut model) = start(scenario);
+            let synced = model.mail.as_ref().unwrap().synced_at;
+            model.serial = worker.request("inbox".parse().unwrap(), Action::Refresh(None));
+            let update = updates.recv_blocking().unwrap();
+            assert!(matches!(update, Update::Stale(..)));
+            model.apply(0, update);
+            assert_eq!(model.mail.unwrap().synced_at, synced);
+        }
+    }
+
+    #[test]
+    fn slow_work_is_cancellable_and_denial_never_publishes_mail() {
+        let (worker, _updates, _model) = start("slow");
+        worker.request("inbox".parse().unwrap(), Action::Refresh(None));
+        thread::sleep(Duration::from_millis(50));
+        let start_time = Instant::now();
+        drop(worker);
+        assert!(start_time.elapsed() < Duration::from_secs(2));
+        for (scenario, reason) in [("expired", Error::Expired), ("denied", Error::AccessDenied)] {
+            let (_, _, model) = start(scenario);
+            assert_eq!(model.state, Some(State::Failed(reason)));
+            assert!(model.mail.is_none());
+        }
     }
 }

@@ -1,15 +1,15 @@
-use std::{cell::Cell, process::ExitCode, rc::Rc, time::SystemTime};
+use std::{cell::Cell, collections::HashMap, process::ExitCode, rc::Rc, time::SystemTime};
 
 use gpui::{
     App, Bounds, Context, Decorations, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
     ScrollHandle, ScrollStrategy, Svg, TitlebarOptions, UniformListScrollHandle, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, rgb, size, svg, uniform_list,
 };
-use outlook_core::{Conversation, Folder, Item, Mailbox, ReadingText};
+use outlook_core::{Conversation, ConversationId, Folder, FolderId, Item, Mailbox, ReadingText};
 
 use crate::{
-    demo,
-    live::{self, Model, Worker},
+    live::{self, Action, Model, Worker},
+    synthetic::{Config, Scenario},
 };
 use outlook_web::State;
 
@@ -21,7 +21,7 @@ const WASH: u32 = 0xeaf2ff;
 const SIDEBAR: u32 = 0xf5f7fa;
 const WHITE: u32 = 0xffffff;
 
-pub fn run(mail: Option<Mailbox>) -> ExitCode {
+pub fn run(config: Option<Config>) -> ExitCode {
     if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
         eprintln!(
             "A graphical session is required. The terminal demo is available without the desktop feature."
@@ -45,22 +45,23 @@ pub fn run(mail: Option<Mailbox>) -> ExitCode {
             }),
             ..Default::default()
         };
-        let open = cx.open_window(options, |window, cx| {
+        let open = cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
-                let connect = mail.is_none();
+
                 let mut reader = Reader {
-                    model: Model::new(mail),
+                    model: Model::default(),
+                    config,
+                    positions: HashMap::new(),
+                    signing_out: false,
                     worker: None,
                     focus,
                     selected: Some(0),
                     list_scroll: UniformListScrollHandle::new(),
                     body_scroll: ScrollHandle::new(),
                 };
-                if connect {
-                    reader.connect(cx);
-                }
+                reader.connect(cx);
                 reader
             })
         });
@@ -76,7 +77,16 @@ pub fn run(mail: Option<Mailbox>) -> ExitCode {
     status.get()
 }
 
+struct Position {
+    selected: Option<ConversationId>,
+    list: UniformListScrollHandle,
+    body: ScrollHandle,
+}
+
 struct Reader {
+    signing_out: bool,
+    config: Option<Config>,
+    positions: HashMap<FolderId, Position>,
     model: Model,
     worker: Option<Worker>,
     focus: FocusHandle,
@@ -87,19 +97,50 @@ struct Reader {
 
 impl Reader {
     fn connect(&mut self, cx: &mut Context<Self>) {
+        if self.signing_out {
+            return;
+        }
         self.worker = None;
+        self.positions.clear();
         self.model.reset(State::AwaitingInteraction);
         self.selected = None;
         self.list_scroll = UniformListScrollHandle::new();
         self.body_scroll = ScrollHandle::new();
         let generation = self.model.generation;
-        let (worker, updates) = Worker::start();
+        let (worker, updates) = Worker::start(self.config);
         self.worker = Some(worker);
         cx.spawn(async move |this, cx| {
             while let Ok(update) = updates.recv().await {
                 if this
                     .update(cx, |reader, cx| {
+                        if reader.model.generation != generation {
+                            return;
+                        }
+                        let first = reader.model.mail.is_none();
+                        let selected = reader.selected_id();
                         reader.model.apply(generation, update);
+                        if reader.model.mail.is_some() {
+                            if first && reader.config.is_some() {
+                                if reader
+                                    .config
+                                    .is_some_and(|c| c.scenario == Scenario::Partial)
+                                {
+                                    reader.select_row(2, cx);
+                                } else {
+                                    reader.select_row(0, cx);
+                                }
+                                if reader.config.is_some_and(|c| {
+                                    matches!(
+                                        c.scenario,
+                                        Scenario::Slow | Scenario::Network | Scenario::Interrupted
+                                    )
+                                }) {
+                                    reader.refresh(cx);
+                                }
+                            } else {
+                                reader.restore_selection(selected);
+                            }
+                        }
                         cx.notify();
                     })
                     .is_err()
@@ -113,13 +154,55 @@ impl Reader {
     }
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
+        if self.signing_out || self.config.is_some() {
+            return;
+        }
+        self.signing_out = true;
         self.model.reset(State::SignedOut);
         self.selected = None;
-        self.worker = None;
-        if let Err(error) = outlook_web::sign_out() {
-            self.model.reset(State::Failed(error));
-        }
+        self.positions.clear();
+        let worker = self.worker.take();
+        let cleanup = cx.background_spawn(async move {
+            drop(worker);
+            outlook_web::sign_out()
+        });
+        cx.spawn(async move |this, cx| {
+            let result = cleanup.await;
+            let _ = this.update(cx, |this, cx| {
+                this.signing_out = false;
+                if let Err(error) = result {
+                    this.model.reset(State::Failed(error));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
+    }
+
+    fn switch_demo(&mut self, cx: &mut Context<Self>) {
+        if let Some(config) = &mut self.config {
+            config.second = !config.second;
+            config.scenario = Scenario::Ready;
+            self.connect(cx);
+        }
+    }
+
+    fn selected_id(&self) -> Option<ConversationId> {
+        Some(
+            self.model
+                .mail
+                .as_ref()?
+                .active_folder()?
+                .rows()
+                .get(self.selected?)?
+                .id
+                .clone(),
+        )
+    }
+
+    fn restore_selection(&mut self, id: Option<ConversationId>) {
+        self.selected = id.and_then(|id| self.folder().rows().iter().position(|row| row.id == id));
     }
 
     fn mail(&self) -> &Mailbox {
@@ -135,69 +218,103 @@ impl Reader {
             .expect("mailbox opens with Inbox selected")
     }
 
-    fn more(&mut self, cx: &mut Context<Self>) {
-        if let Some(worker) = &self.worker
-            && let Some(request) = self.model.page_request()
-        {
-            worker.request(request);
+    fn request(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.model.pending.as_ref() == Some(&action) {
+            return;
+        }
+        if let Some(worker) = &self.worker {
+            self.model.serial = worker.request(self.folder().id.clone(), action.clone());
+            self.model.pending = Some(action);
             cx.notify();
         }
     }
 
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(worker) = &self.worker
+            && self.model.pending.take().is_some()
+        {
+            self.model.serial = worker.invalidate();
+            self.model.status = "Cancelled · Last sync";
+            cx.notify();
+        }
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.request(Action::Refresh(self.selected_id()), cx);
+    }
+
+    fn more(&mut self, cx: &mut Context<Self>) {
+        if self.mail().next_page().is_some() {
+            self.request(Action::More, cx);
+        }
+    }
+
     fn select_folder(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(mail) = self.model.mail.as_mut() else {
-            return;
-        };
-        let Some(folder) = mail.folders().get(index) else {
+        let Some(folder) = self.mail().folders().get(index) else {
             return;
         };
         let id = folder.id.clone();
-        if mail.active_folder().is_some_and(|f| f.id == id) {
+        if self.folder().id == id {
             return;
         }
-        mail.select_folder(&id);
-        self.model.page = None;
-        self.list_scroll = UniformListScrollHandle::new();
-        self.body_scroll.set_offset(Default::default());
+        self.cancel(cx);
+        self.positions.insert(
+            self.folder().id.clone(),
+            Position {
+                selected: self.selected_id(),
+                list: self.list_scroll.clone(),
+                body: self.body_scroll.clone(),
+            },
+        );
+        self.model.mail.as_mut().unwrap().select_folder(&id);
         self.selected = None;
-        if self.worker.is_none() {
-            self.select_row(0, cx);
-        } else if self.folder().rows().is_empty() {
+        if let Some(saved) = self.positions.remove(&id) {
+            self.list_scroll = saved.list;
+            self.body_scroll = saved.body;
+            self.restore_selection(saved.selected);
+        } else {
+            self.list_scroll = UniformListScrollHandle::new();
+            self.body_scroll = ScrollHandle::new();
+            if self.config.is_some() {
+                self.select_row(0, cx);
+            }
+        }
+        if self.folder().rows().is_empty() {
             self.more(cx);
+        } else if let Some(index) = self.selected {
+            self.select_row(index, cx);
         }
         cx.notify();
     }
 
     fn select_row(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.model.mail.is_none() || self.folder().rows().get(index).is_none() {
+        let Some(row) = self.folder().rows().get(index) else {
             return;
+        };
+        let id = row.id.clone();
+        if self.selected != Some(index) {
+            self.body_scroll = ScrollHandle::new();
+            if matches!(self.model.pending, Some(Action::Thread(_))) {
+                self.cancel(cx);
+            }
         }
         self.selected = Some(index);
         self.list_scroll
             .scroll_to_item(index, ScrollStrategy::Nearest);
-        self.body_scroll.set_offset(Default::default());
-        if let Some(worker) = &self.worker
-            && let Some(request) = self.model.thread_request(index)
-        {
-            worker.request(request);
+        if self.mail().thread(&id).is_none() {
+            self.request(Action::Thread(id), cx);
         }
         cx.notify();
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
-        if self.worker.is_some() {
-            return;
-        }
-        if let Some(index) = self.selected
-            && let Some(row) = self.folder().rows().get(index)
+        if let Some(id) = self.selected_id()
             && self
                 .mail()
-                .thread(&row.id)
-                .is_some_and(|t| !t.failed().is_empty())
+                .thread(&id)
+                .is_none_or(|t| !t.failed().is_empty() || t.truncated)
         {
-            let id = row.id.clone();
-            demo::retry(self.model.mail.as_mut().unwrap().thread_mut(id));
-            cx.notify();
+            self.request(Action::Thread(id), cx);
         }
     }
 
@@ -222,6 +339,11 @@ impl Reader {
             .position(|f| f.id == self.folder().id)
             .unwrap();
         match key.key.as_str() {
+            "f5" => self.refresh(cx),
+            "f6" => self.switch_demo(cx),
+            "escape" => self.cancel(cx),
+            "home" => self.select_row(0, cx),
+            "end" => self.select_row(self.folder().rows().len().saturating_sub(1), cx),
             "enter" if self.selected.is_none() => self.select_row(0, cx),
             "enter" => self.retry(cx),
             "pageup" | "pagedown" => {
@@ -248,6 +370,22 @@ impl Reader {
             }
             _ => {}
         }
+    }
+
+    fn status(&self) -> String {
+        let Some(mail) = &self.model.mail else {
+            return "Read only".into();
+        };
+        let status = if self.model.pending.is_some() {
+            "Syncing…"
+        } else {
+            self.model.status
+        };
+        let last = mail
+            .synced_at
+            .map(|t| format!(" · {} UTC", clock(t)))
+            .unwrap_or_default();
+        format!("{} · {status}{last}", self.model.address)
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> Div {
@@ -422,7 +560,7 @@ impl Reader {
             )
             .when(count > 0, |d| d.child(list))
             .when(count == 0, |d| {
-                d.child(empty(if self.model.page.is_some() {
+                d.child(empty(if self.model.pending == Some(Action::More) {
                     "Loading conversations…"
                 } else {
                     "This folder is empty"
@@ -436,7 +574,7 @@ impl Reader {
                         .justify_center()
                         .text_color(rgb(BLUE))
                         .cursor_pointer()
-                        .child(if self.model.page.is_some() {
+                        .child(if self.model.pending == Some(Action::More) {
                             "Loading…"
                         } else {
                             "Load more"
@@ -483,7 +621,7 @@ impl Reader {
             return empty("Select a conversation");
         };
         let Some(thread) = self.mail().thread(&row.id) else {
-            return empty(if self.worker.is_some() {
+            return empty(if self.model.pending.is_some() {
                 "Loading conversation…"
             } else {
                 "This conversation is unavailable offline"
@@ -506,8 +644,11 @@ impl Reader {
                     .child(div().truncate().child(row.subject.clone()))
                     .child(detail(label)),
             )
-            .when_some(self.model.notes.get(&row.id), |d, note| {
-                d.child(div().px_6().py_2().child(detail(note.clone())))
+            .when(thread.truncated || thread.unsupported > 0, |d| {
+                d.child(div().px_6().py_2().child(detail(format!(
+                    "Partial thread · {} unsupported",
+                    thread.unsupported
+                ))))
             })
             .child(
                 div()
@@ -580,27 +721,43 @@ impl Render for Reader {
                         .flex_1()
                         .px_6()
                         .gap_5()
-                        .child(
-                            div()
-                                .text_lg()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Microsoft account"),
-                        )
-                        .child(live::description(state))
-                        .when(state != State::AwaitingInteraction, |d| {
-                            d.child(
-                                line()
-                                    .id("connect")
-                                    .cursor_pointer()
-                                    .bg(rgb(BLUE))
-                                    .text_color(rgb(WHITE))
-                                    .rounded_md()
-                                    .px_4()
-                                    .py_2()
-                                    .child("Sign in")
-                                    .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
-                            )
-                        }),
+                        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
+                            if self.config.is_some() {
+                                "Synthetic mailbox"
+                            } else {
+                                "Microsoft account"
+                            },
+                        ))
+                        .child(if self.signing_out {
+                            "Signing out…"
+                        } else if !self.model.status.is_empty() {
+                            self.model.status
+                        } else if self.config.is_some() && state == State::AwaitingInteraction {
+                            "Loading synthetic mail…"
+                        } else {
+                            live::description(state)
+                        })
+                        .when(
+                            !self.signing_out && state != State::AwaitingInteraction,
+                            |d| {
+                                d.child(
+                                    line()
+                                        .id("connect")
+                                        .cursor_pointer()
+                                        .bg(rgb(BLUE))
+                                        .text_color(rgb(WHITE))
+                                        .rounded_md()
+                                        .px_4()
+                                        .py_2()
+                                        .child(if self.config.is_some() {
+                                            "Retry demo"
+                                        } else {
+                                            "Sign in"
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
+                                )
+                            },
+                        ),
                 )
             })
             .child(
@@ -614,20 +771,40 @@ impl Render for Reader {
                     .text_sm()
                     .text_color(rgb(MUTED))
                     .bg(rgb(SIDEBAR))
-                    .child(div().flex_1().truncate().child(match self.model.state {
-                        None => "Offline demo".to_string(),
-                        Some(State::Connected) => format!(
-                            "{} · {} · UTC",
-                            live::description(State::Connected),
-                            self.model.address
-                        ),
-                        Some(_) => "Read only".to_string(),
-                    }))
+                    .child(div().flex_1().truncate().child(self.status()))
                     .when(self.model.mail.is_some(), |d| {
-                        d.child("← →  Folders").child("↑ ↓  Conversations")
+                        d.child(
+                            line()
+                                .id("refresh")
+                                .cursor_pointer()
+                                .text_color(rgb(BLUE))
+                                .child(if self.model.pending.is_some() {
+                                    "Cancel · Esc"
+                                } else {
+                                    "Refresh · F5"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.model.pending.is_some() {
+                                        this.cancel(cx)
+                                    } else {
+                                        this.refresh(cx)
+                                    }
+                                })),
+                        )
+                    })
+                    .when(self.config.is_some(), |d| {
+                        d.child(
+                            line()
+                                .id("switch")
+                                .cursor_pointer()
+                                .text_color(rgb(BLUE))
+                                .child("Switch demo · F6")
+                                .on_click(cx.listener(|this, _, _, cx| this.switch_demo(cx))),
+                        )
                     })
                     .when(
-                        self.model.state.is_some_and(|s| s != State::SignedOut),
+                        self.config.is_none()
+                            && self.model.state.is_some_and(|s| s != State::SignedOut),
                         |d| {
                             d.child(
                                 line()
@@ -719,8 +896,11 @@ fn folder_name(folder: &Folder) -> String {
 
 fn time_label(row: &Conversation) -> String {
     // Times are UTC. Historical messages can predate the Unix epoch.
-    let seconds = row
-        .received_at
+    clock(row.received_at)
+}
+
+fn clock(time: SystemTime) -> String {
+    let seconds = time
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|t| t.as_secs() % 86400)
         .unwrap_or_else(|e| (86400 - e.duration().as_secs() % 86400) % 86400);

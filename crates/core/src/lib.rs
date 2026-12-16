@@ -2,7 +2,9 @@
 
 mod id;
 mod mailbox;
+mod sync;
 mod thread;
+pub use sync::{Messages, Page};
 
 pub use id::{AccountId, ConversationId, FolderId, ItemId, MailboxId};
 pub use mailbox::{

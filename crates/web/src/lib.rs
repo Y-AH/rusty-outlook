@@ -7,8 +7,7 @@ mod profile;
 mod wire;
 
 use outlook_core::{
-    AccountId, Change, Conversation, ConversationId, FolderId, FolderUpdate, ItemId, ItemUpdate,
-    Mailbox, MailboxId, Position,
+    AccountId, Change, ConversationId, FolderId, FolderUpdate, ItemId, Mailbox, MailboxId, Position,
 };
 
 /// Only fixed diagnostics cross the service boundary. Browser errors can
@@ -54,19 +53,7 @@ struct Startup {
     inbox: FolderId,
 }
 
-pub struct Page {
-    pub rows: Vec<Conversation>,
-    pub next: Option<Position>,
-}
-
-#[derive(Default)]
-pub struct Messages {
-    pub failed: Vec<ItemId>,
-    pub sync_state: Option<String>,
-    pub items: Vec<ItemUpdate>,
-    pub unsupported: usize,
-    pub truncated: bool,
-}
+use outlook_core::{Messages, Page};
 
 use serde_json::Value;
 use wire::Read;

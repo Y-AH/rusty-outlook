@@ -1,0 +1,135 @@
+//! The only caller of persistent storage. Never construct a browser in a demo.
+use crate::demo;
+use outlook_core::Mailbox;
+use outlook_store::{Store, View};
+use std::{env, path::PathBuf, time::SystemTime};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scenario {
+    Ready,
+    Offline,
+    Interrupted,
+    #[cfg(feature = "desktop")]
+    Slow,
+    #[cfg(feature = "desktop")]
+    Network,
+    #[cfg(feature = "desktop")]
+    Expired,
+    #[cfg(feature = "desktop")]
+    Denied,
+    #[cfg(feature = "desktop")]
+    Partial,
+}
+
+#[derive(Clone, Copy)]
+pub struct Config {
+    pub persistent: bool,
+    pub second: bool,
+    pub scenario: Scenario,
+}
+
+impl Config {
+    pub fn parse(persistent: bool, name: &str) -> Option<Self> {
+        let scenario = match name {
+            "" | "switch" => Scenario::Ready,
+            "offline" => Scenario::Offline,
+            "interrupted" => Scenario::Interrupted,
+            #[cfg(feature = "desktop")]
+            "slow" => Scenario::Slow,
+            #[cfg(feature = "desktop")]
+            "network" => Scenario::Network,
+            #[cfg(feature = "desktop")]
+            "expired" => Scenario::Expired,
+            #[cfg(feature = "desktop")]
+            "denied" => Scenario::Denied,
+            #[cfg(feature = "desktop")]
+            "partial" => Scenario::Partial,
+            _ => return None,
+        };
+        Some(Self {
+            persistent,
+            second: name == "switch",
+            scenario,
+        })
+    }
+    fn account(self) -> &'static str {
+        if self.second { "demo-2" } else { "demo" }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Failure {
+    Storage,
+    Empty,
+}
+
+pub struct Provider {
+    store: Option<Store>,
+    pub config: Config,
+}
+
+fn path() -> Result<PathBuf, Failure> {
+    let base = env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join(".local/state"))
+        })
+        .ok_or(Failure::Storage)?;
+    let dir = base.join("rusty-outlook-demo");
+    std::fs::create_dir_all(&dir).map_err(|_| Failure::Storage)?;
+    Ok(dir.join("synthetic.sqlite3"))
+}
+
+impl Provider {
+    pub fn open(config: Config) -> Result<Self, Failure> {
+        let store = if config.persistent {
+            Some(Store::open(&path()?).map_err(|_| Failure::Storage)?)
+        } else {
+            None
+        };
+        Ok(Self { config, store })
+    }
+
+    pub fn start(&mut self) -> Result<Mailbox, Failure> {
+        if let Some(db) = &mut self.store {
+            if let Some(mail) = db
+                .load(self.config.account(), "primary", View::All)
+                .map_err(|_| Failure::Storage)?
+            {
+                return Ok(mail);
+            }
+            if matches!(
+                self.config.scenario,
+                Scenario::Offline | Scenario::Interrupted
+            ) {
+                return Err(Failure::Empty);
+            }
+        }
+        let mut mail = demo::mailbox(self.config.second);
+        mail.synced_at = Some(SystemTime::now());
+        self.save(&mail)?;
+        Ok(mail)
+    }
+
+    pub fn save(&mut self, mail: &Mailbox) -> Result<(), Failure> {
+        if mail.account().as_str() != self.config.account() || mail.id().as_str() != "primary" {
+            return Err(Failure::Storage);
+        }
+        if let Some(db) = &mut self.store {
+            db.save(mail, View::All).map_err(|_| Failure::Storage)?;
+        }
+        Ok(())
+    }
+
+    pub fn forget(&mut self) -> Result<(), Failure> {
+        if let Some(db) = &mut self.store {
+            db.forget(self.config.account(), "primary")
+                .map_err(|_| Failure::Storage)?;
+        }
+        Ok(())
+    }
+}
