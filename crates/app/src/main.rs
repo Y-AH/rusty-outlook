@@ -8,10 +8,19 @@ mod synthetic;
 use std::env;
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: rusty-outlook [--demo | --connect | --sign-out | --help | --version]\n\n  --demo [scenario]    Show a synthetic inbox offline.
-  --demo-persistent [scenario]    Use synthetic SQLite storage.
-  Scenarios: offline, interrupted, switch. Desktop also supports slow, network, expired, denied, partial.
-  --forget-demo [switch]   Clear the chosen synthetic account.\n  --connect  Open the read-only desktop reader with Microsoft sign-in.\n  --sign-out  Forget the local Chromium session. Both live options require --features desktop.";
+const USAGE: &str = "Usage: rusty-outlook [option] [scenario]
+
+  --demo                   Open a synthetic inbox in memory.
+  --demo-persistent        Use synthetic SQLite storage.
+  --forget-demo [switch]   Clear one synthetic account with the reader closed.
+  --connect                Open the experimental read-only reader.
+  --sign-out               Forget the managed Chromium profile.
+  --version                Show version.
+  --help                   Show this message.
+
+Demo scenarios include offline, interrupted and switch.
+Desktop also supports slow, network, expired, denied and partial.
+Both live options require --features desktop.";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -57,8 +66,16 @@ fn main() -> ExitCode {
                     }
                     show_demo(&mail)
                 }
-                Err(_) => {
-                    eprintln!("No readable demo snapshot. Run --demo-persistent first.");
+                Err(error) => {
+                    eprintln!(
+                        "{}",
+                        match error {
+                            synthetic::Failure::Storage =>
+                                "Demo storage unavailable. Close other persistent readers and check the state directory.",
+                            synthetic::Failure::Empty =>
+                                "No saved demo. Run --demo-persistent first.",
+                        }
+                    );
                     return ExitCode::FAILURE;
                 }
             }

@@ -65,6 +65,8 @@ pub enum Failure {
 
 pub struct Provider {
     store: Option<Store>,
+    // Exclude another writer or logical sign-out during a persistent demo.
+    _lock: Option<std::fs::File>,
     pub config: Config,
 }
 
@@ -86,12 +88,23 @@ fn path() -> Result<PathBuf, Failure> {
 
 impl Provider {
     pub fn open(config: Config) -> Result<Self, Failure> {
-        let store = if config.persistent {
-            Some(Store::open(&path()?).map_err(|_| Failure::Storage)?)
+        let (store, lock) = if config.persistent {
+            let path = path()?;
+            let lock = std::fs::File::open(path.parent().ok_or(Failure::Storage)?)
+                .map_err(|_| Failure::Storage)?;
+            lock.try_lock().map_err(|_| Failure::Storage)?;
+            (
+                Some(Store::open(&path).map_err(|_| Failure::Storage)?),
+                Some(lock),
+            )
         } else {
-            None
+            (None, None)
         };
-        Ok(Self { config, store })
+        Ok(Self {
+            config,
+            store,
+            _lock: lock,
+        })
     }
 
     pub fn start(&mut self) -> Result<Mailbox, Failure> {

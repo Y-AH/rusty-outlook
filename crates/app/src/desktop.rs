@@ -139,6 +139,11 @@ impl Reader {
         if self.signing_out {
             return;
         }
+        if matches!(self.model.state, Some(State::Failed(_)))
+            && let Some(config) = &mut self.config
+        {
+            config.scenario = Scenario::Ready;
+        }
         self.worker = None;
         self.positions.clear();
         self.folder_scroll = ScrollHandle::new();
@@ -389,6 +394,10 @@ impl Reader {
             }
             "f5" => self.refresh(cx),
             "f6" => self.switch_demo(cx),
+            "escape" if self.drawer => {
+                self.drawer = false;
+                cx.notify();
+            }
             "escape" => self.cancel(cx),
             "home" => self.select_row(0, cx),
             "end" => self.select_row(self.folder().rows().len().saturating_sub(1), cx),
@@ -650,6 +659,8 @@ impl Reader {
             .when(count == 0, |d| {
                 d.child(self.empty(if self.model.pending == Some(Action::More) {
                     "Loading conversations…"
+                } else if self.mail().next_page().is_some() {
+                    "Folder unavailable · F5 to retry"
                 } else {
                     "This folder is empty"
                 }))
@@ -723,7 +734,7 @@ impl Reader {
             return self.empty(if self.model.pending.is_some() {
                 "Loading conversation…"
             } else {
-                "This conversation is unavailable offline"
+                "Conversation unavailable · Enter to retry"
             });
         };
         let n = thread.items().len();
@@ -837,8 +848,17 @@ impl Render for Reader {
                             "Signing out…"
                         } else if !self.model.status.is_empty() {
                             self.model.status
-                        } else if self.config.is_some() && state == State::AwaitingInteraction {
-                            "Loading synthetic mail…"
+                        } else if self.config.is_some() {
+                            match state {
+                                State::Failed(outlook_web::Error::Expired) => {
+                                    "Simulated session expiry. Retry to reopen the demo."
+                                }
+                                State::Failed(outlook_web::Error::AccessDenied) => {
+                                    "Simulated access denial. No mail is available until retry."
+                                }
+                                State::AwaitingInteraction => "Loading synthetic mail…",
+                                _ => "Synthetic mailbox unavailable.",
+                            }
                         } else {
                             live::description(state)
                         })
