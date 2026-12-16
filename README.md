@@ -6,7 +6,7 @@ A native Outlook mail and calendar client for Linux, inspired by
 Explore a synthetic mailbox in a native three-pane reader or print its first
 two Inbox rows in the terminal. Opening a thread preserves unread counts.
 The reader shows plain text and [blocks remote content](docs/adr/0003-remote-content.md).
-The demo runs in memory. An experimental connection uses a dedicated
+The default demo runs in memory. An opt-in SQLite demo supports restart. An experimental connection uses a dedicated
 Chromium profile. The Microsoft sign-in page has been reached. Access to an
 authenticated mailbox and the effect of opening a live thread remain unverified.
 
@@ -30,6 +30,22 @@ For the terminal demo, run without the desktop feature.
 cargo run --locked -- --demo
 ```
 
+## Reopen synthetic mail offline
+
+Run these separately. Close the first reader before starting the next one.
+The terminal accepts the same options without `--features desktop`.
+
+```bash
+cargo run --locked --features desktop -- --demo-persistent
+cargo run --locked --features desktop -- --demo-persistent offline
+```
+
+Use **F5** to refresh, **Esc** to cancel and **F6** to switch synthetic
+accounts. **D** switches light and dark themes. **F9** toggles folders in
+a narrow window. **Home / End** jump within loaded conversations.
+See the [scenario commands](docs/operations/runbook.md#exercise-synthetic-storage)
+for interrupted refreshes, partial failures, paging and cleanup.
+
 ## Connect a primary mailbox on Linux
 
 Use an approved test account. Start the experimental reader explicitly.
@@ -52,7 +68,7 @@ cargo run --locked --features desktop -- --sign-out
 
 The [runbook](docs/operations/runbook.md#check-the-experimental-connection)
 covers prerequisites, policy limitations and live acceptance. No imported
-session material, registration or persistent mail cache is used.
+session material, registration or real mailbox database is used.
 
 ## Verify
 

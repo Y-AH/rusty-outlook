@@ -21,7 +21,8 @@ identifiers travel as data. The browser does not follow service redirects.
 | `GetItem` | December ItemNormalizedBody requests used ItemIds and individual response messages. Request missing bodies in groups of ten, at most 100 per thread. Check IDs, preserve successful siblings and flag missing results for retry. |
 
 The December condition was a SeekToConditionPageView with an IsEqualTo
-restriction on ConversationInstanceKey. The [fixtures](../../crates/web/src/tests.rs)
+restriction on ConversationInstanceKey. A missing or mismatched inclusive
+boundary invalidates that continuation. Load more can retry from page one. The [fixtures](../../crates/web/src/tests.rs)
 exercise that shape, hierarchy and sparse counts, nodes, missing bodies,
 mixed statuses and an invalid thread sync state. Limits are local choices.
 A rejected sync state can trigger one full thread read. Deletion signals,

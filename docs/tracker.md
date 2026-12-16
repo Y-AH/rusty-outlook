@@ -17,20 +17,38 @@ supports a status change. Keep live verification separate from local tests.
 | R05 | Account and cache policy | Open | Resolve [session and persistence questions](open-questions.md) before storing real mailbox data. |
 | D01 | Native read-only demo | Tested offline | On 2026-12-16 the [GPUI reader](../crates/app/src/desktop.rs) launched under headless Mutter on Wayland. Checked keyboard navigation, scrolling, resize, retry and empty folders in a nested X11 display. |
 | D02 | Remote content blocked by default | Tested offline | On 2026-12-16 the gallery fixture showed a plain preview. The [desktop trace](operations/runbook.md#check-the-desktop-reader) showed no IPv4 or IPv6 sockets in the demo process. See [ADR 0003](adr/0003-remote-content.md). |
-| C01 | Dedicated Chromium profile and process | Tested locally | `d0b3af8` and `b8fa123`. The [browser test](../crates/web/src/browser.rs) launched Chrome 158 twice with intercepted synthetic responses. Exclusive ownership, linked and occupied profiles, clean exit and local removal have checks. |
-| C02 | Interactive sign-in | Live prompt reached | On 2026-12-16 a new profile returned HTTP 401 before the [restricted bootstrap](adr/0004-chromium-read-session.md) reached Microsoft sign-in. No credentials were supplied. No policy grant or denial was observed. |
-| C03 | Primary mailbox and read operations | Tested offline | [Adapter fixtures](../crates/web/src/tests.rs) and the installed-browser test cover startup folders, indexed pages, threads, wrong identities, failures and unread counts. Service authorization after MFA is open. |
-| C04 | Native provider and session lifecycle | Partial | `0ef65a1` adds [worker and reader tests](../crates/app/src/live.rs). During unauthenticated sign-in the reader closed and released Chrome's lock. Relaunch retained the profile and **Sign out locally** removed it. Authenticated restart and expiry are open. |
+| C01 | Dedicated Chromium profile and process | Tested locally | `025e66c`, `69efa6f` and `69f787f`. Private pipe, ownership, directory replacement, interrupted targets, restart and local removal have offline checks. |
+| C02 | Interactive sign-in | Historical prompt only | Before the interception changes, an empty profile returned HTTP 401 and reached Microsoft sign-in. The updated bootstrap, MFA and policy behavior await a dedicated session. |
+| C03 | Primary mailbox and read operations | Tested offline | `d274456` and `d658ca4`. [Adapter fixtures](../crates/web/src/tests.rs) cover identity rejection, hierarchy and counts, both page shapes, nodes, sync state and item batches. |
+| C04 | Native provider and session lifecycle | Tested offline | `ec386e8` and `5d9f45f`. [Worker tests](../crates/app/src/live.rs) cover superseded replies, cancellation, stale results, expiry and denial. Authenticated restart and sign-out remain pending. |
+| S01 | Synthetic persistence | Tested offline | `7f62745` and `d658ca4`. [Store tests](../crates/store/src/tests.rs) cover migrations from v1 and v2, rollback, invalid checkpoints, replay, body representations and isolation. |
+| D03 | Reader navigation and recovery | Tested offline | `42c93ab` and `eff8873`. Both continuation styles, restart, responsive layouts, themes, Arabic and English, selection and scroll retention exercised under nested Xwayland. |
 
-## Phase 1 verification on 2026-12-16
+## Offline verification on 2026-12-16
 
-At `b8fa123` formatting, both Clippy configurations and workspace tests passed
-(23 default, 26 desktop). The optional installed-Chrome test passed separately.
-Both demos ran. Nested Xwayland under headless Mutter showed a plain preview
-for the tracking fixture and a folder-specific unread row in Studio. The
-desktop demo trace had no IPv4 or IPv6 sockets. This trace excludes Chrome
-and live mail. The [runbook](operations/runbook.md#check-the-experimental-connection)
-lists the remaining live checks.
+At `69f787f`, diff checks, formatting, both warning-denying Clippy runs,
+37 default and 42 desktop workspace tests passed. The optional installed
+Chrome 158.0.8127.88 test passed separately. It used two temporary-profile
+launches, intercepted navigation, synthetic replies for all five reads,
+an unexpected extra target and cleanup. A nested session had previously
+triggered a desktop keyring prompt. The disposable test now avoids that
+dependency and disables host resolution. No live session was started.
+
+The terminal and desktop launch commands ran. A native Wayland launch
+submitted frames to headless Mutter 51.1. Inspected synthetic screenshots
+on nested Xwayland, including narrow dark and wide light layouts, mixed
+Arabic and English, preview-only HTML, a slow refresh cancelled by changing
+folders, simulated errors and retry. The terminal demo and twelve desktop
+scenario traces showed no IPv4 or IPv6 sockets. The desktop traces showed
+no additional program launches. This evidence covers the demo processes
+only. It cannot establish the browser's or service's effects.
+
+After repairing a partial reply, both messages survived offline restart.
+The other demo account displayed its own thread despite matching IDs. A
+second process could not clear an open demo. Archive restarted at 80 rows
+with a condition checkpoint, continued to 101 unique rows and reopened
+offline with 101. A SQL abort during body insertion restored the previous
+snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-storage).
 
 ## Milestones
 
@@ -38,8 +56,8 @@ lists the remaining live checks.
 |---|---|---|
 | 0. Foundation | In progress | Complete remaining static review and list any narrowly scoped live checks. |
 | 1. Connectivity | Implemented, awaiting live acceptance | Complete interactive sign-in, verify real reads and unchanged server state, then check authenticated restart, expiry, denial and local sign-out. |
-| 2. Sync and storage | In progress | In-memory merge tests pass. Verify interrupted refresh, checkpoint recovery and account isolation across restart. |
-| 3. Native reader | In progress | Test delayed refresh, selection retention, scaling, themes and bidirectional text on GNOME. |
+| 2. Sync and storage | Synthetic checks passed | Real storage is gated. Confirm deletion semantics and live checkpoint behavior before extending the cache. |
+| 3. Native reader | Offline reader tested | Physical GNOME scaling, accessibility and live content remain to be checked. |
 | 4. Reading and attachments | In progress | Plain text and preview fallback work offline. Verify isolated rendering, inline resources, downloads and search. |
 | Read-only release | Pending | Pass all Phase 1–4 checks against the intended Linux environment. |
 | 5. Mailbox actions | Planned | Confirm scope and reconciliation for each operation. |

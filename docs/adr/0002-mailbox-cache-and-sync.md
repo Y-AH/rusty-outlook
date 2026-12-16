@@ -31,15 +31,15 @@ Preserve the last readable data until the replacement is complete.
 ## Consequences
 
 The design needs explicit handling of missing fields, removals, stale results,
-migrations, retention and sign-out. The [store tests](../../crates/store/src/tests.rs) exercise these boundaries. Persistent storage of real mail
+migrations, retention and sign-out. The [store tests](../../crates/store/src/tests.rs)
+exercise snapshot boundaries. Persistent storage of real mail
 depends on the [privacy decisions](../open-questions.md).
 
 ## Synthetic implementation
 
 Use the dedicated outlook-store crate. Migrate from v1 (scoped folders,
-summaries, items and bodies) through v2 (thread state and failed item IDs) to v3 (conversation nodes,
-parents and mailbox item membership) in a
-transaction. Refuse unknown newer versions. Save the complete small synthetic
+summaries, items and bodies) through v2 (thread state and failed item IDs) to
+v3 (conversation nodes, parents and mailbox item membership) in a transaction. Refuse unknown newer versions. Save the complete small synthetic
 view after merging in memory. Replace that scope under one immediate SQLite
 transaction in WAL mode. Read it back in one consistent transaction.
 A scope includes case-sensitive demo account and mailbox IDs, filter and

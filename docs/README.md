@@ -29,6 +29,7 @@ describes contribution and verification boundaries.
 - [ADR 0002 — Mailbox cache and synchronization](adr/0002-mailbox-cache-and-sync.md)
 - [ADR 0003 — Block remote content by default](adr/0003-remote-content.md)
 - [ADR 0004 — Isolate Chromium and admit only typed mailbox reads](adr/0004-chromium-read-session.md)
+- [ADR 0005 — Publish mailbox snapshots from a serial reader worker](adr/0005-reader-refresh.md)
 
 ## Contracts
 

@@ -39,7 +39,8 @@ blocked capability, fail closed. Do not recover by importing authentication
 material. Recheck changed upstream flows independently.
 
 Browser state can persist across normal exit under the account's own browser
-policy. The live reader has no database, credential file or persistence of service responses. Sign-out does not revoke other Microsoft sessions. An ambiguous
+policy. The live reader has no database, credential file or persistence of
+service responses. Sign-out does not revoke other Microsoft sessions. An ambiguous
 profile or a surviving Chromium lock requires investigation before cleanup.
 
 ## Request interception review, 2026-12-16

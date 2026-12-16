@@ -3,8 +3,8 @@
 ## Local environment
 
 Use current stable Rust, Cargo, rustfmt and Clippy. Run commands from the
-repository root. Neither demo needs credentials or a browser. The terminal
-demo depends only on the standard library and the local core crate. Cargo can need
+repository root. Neither demo needs credentials or a browser. The store
+builds bundled SQLite with a C compiler. Cargo can need
 registry access for a fresh dependency cache.
 
 ```bash
@@ -22,6 +22,9 @@ cargo run --locked --offline -- --demo
 | `cargo run --quiet --locked -- --version` | Print the workspace package version. |
 | `cargo run --quiet --locked -- --demo` | Print two synthetic conversation rows and exit. |
 | `cargo run --locked --features desktop -- --demo` | Open the GPUI reader with the same synthetic mailbox. |
+| `cargo run --locked -- --demo-persistent` | Create or reopen the first SQLite demo and print the Inbox. |
+| `cargo run --locked --features desktop -- --demo-persistent offline` | Read a previously saved synthetic mailbox. |
+| `cargo run --locked -- --forget-demo` | Remove the first demo account. Append `switch` for the second. |
 | `cargo run --locked --features desktop -- --connect` | Start the experimental primary-mailbox reader and managed sign-in. |
 | `cargo run --locked --features desktop -- --sign-out` | Remove the locally managed profile when the reader is closed. |
 
@@ -33,9 +36,13 @@ For a smaller debug build, prefix desktop commands with
 the argument separator to prevent Cargo from contacting the registry.
 
 An unknown option or extra argument prints usage to standard error and exits
-unsuccessfully. Neither demo creates an application profile, accesses a
-mailbox or persists messages. Cargo writes build artifacts under its target
-directory.
+unsuccessfully. Only the [persistent demo](runbook.md#exercise-synthetic-storage)
+stores synthetic mail. Its database is
+`$XDG_STATE_HOME/rusty-outlook-demo/synthetic.sqlite3` or
+`$HOME/.local/state/rusty-outlook-demo/synthetic.sqlite3`. The directory lock
+prevents a second persistent launch or removal during use. Keep the directory
+outside the checkout. The in-memory demo uses neither the database nor a
+browser. Cargo writes build artifacts under its target directory.
 
 ## Workspace
 
@@ -43,6 +50,7 @@ directory.
 |---|---|---|
 | [rusty-outlook](../../crates/app/) | Launch, synthetic provider, terminal output, live worker and optional desktop reader | `cargo test --locked -p rusty-outlook` |
 | [outlook-core](../../crates/core/) | Pure mailbox rules and tests | `cargo test --locked -p outlook-core` |
+| [outlook-store](../../crates/store/) | Synthetic SQLite migrations and scoped snapshots | `cargo test --locked -p outlook-store` |
 | [outlook-web](../../crates/web/) | Managed Chromium and read-only Outlook Web requests | `cargo test --locked -p outlook-web` |
 
 Commit `Cargo.lock` with intentional dependency changes. Use the
@@ -69,6 +77,7 @@ the marked profile after shutdown. No real mail is intentionally cached.
 
 The service uses a 20-second fetch timeout. Interactive navigation can wait
 up to 15 minutes. When idle the worker checks browser liveness every three
-seconds and rechecks the account after two minutes. A service failure clears
-the view and requires a user-initiated retry. See the
+seconds and rechecks the account after two minutes. A failed identity or liveness check clears
+the view. Manual transient reads can retry twice and show stale data.
+Throttling does not trigger automatic retry. See the
 [runbook](runbook.md#check-the-experimental-connection) before connecting.

@@ -72,38 +72,60 @@ and confirm the local file still exists outside version control.
 
 ## Check the experimental connection
 
-Use an approved primary test mailbox on Linux with a graphical session and
+**Pending authenticated acceptance.** Use an approved primary test mailbox on Linux with a graphical session and
 one of the [supported browser installations](development-and-config.md#managed-browser).
 Keep private data out of terminal logs, captures and screenshots. Only the
 account owner handles interactive sign-in. Stop on a policy refusal.
 
 1. Choose a disposable unread plain-text message with a known folder count.
    Establish the baseline without opening it in another reading pane. Include
-   an inert external image on a controlled test host if checking for tracking.
+   a prearranged controlled tracking URL and a receipt-requesting message
+   from a monitored test sender. Record baseline test-host hits and receipts
+   separately to account for automated scanning. Do not create or send
+   anything from this client.
 2. Run `cargo run --locked --features desktop -- --connect`. Check that a
    separate Chromium window opens. Complete normal sign-in and MFA there.
-   Leave it open. A Microsoft prompt alone does not establish connectivity.
+   Leave it open. The browser should park on a Rusty Outlook notice. Stop
+   if it opens an actual web mailbox, another tab or an unsupported policy
+   prompt. Check the independent mailbox state before selecting a native
+   row to isolate any browser-only effects. A prompt proves no authorization.
 3. Verify the address in the native status bar and the distinguished Inbox,
    including its count. If these cannot be verified, sign out locally.
-   Compare the first page and **Load more**. Switch folders during a request.
+   Compare folder names, counts, subjects, senders and UTC delivery times
+   against an independent list with automatic reading disabled. Check
+   **Load more** for a single boundary row. Switch folders during a request.
+   Press **F5** to check hierarchy and sparse count refreshes.
 4. Open the unread conversation. Verify the body or labeled fallback, sender,
    folder, unchanged count and row indicator. Independently compare server
    unread state, absence of receipts and test-host traffic. Use only controlled
-   test items. No mailbox writes are part of this check.
+   test items. Refresh the selected thread again and check for lost bodies.
+   Compare independent list state, the test sender's receipts and controlled
+   host hits after each stage. Never accept a receipt prompt. Stop if any
+   state changes unexpectedly. No mailbox writes are part of this check.
 5. Close the native reader. Check that its browser exits and other browser
    sessions are undisturbed. Relaunch. Confirm the account again, allowing
    for required policy prompts. Check expiry and denial separately when those
-   conditions occur. Verify that previous data disappears on failure.
+   conditions occur. Wait for normal expiry or use a prearranged short-lived
+   test session. Trigger a refresh and confirm identity or authorization
+   loss clears all mail. Distinguish stale transient failures. Do not
+   change account policies to simulate denial.
 6. Click **Sign out locally**. Verify that the profile directory is gone.
    For cleanup with the app closed, use
    `cargo run --locked --features desktop -- --sign-out`. This forgets local
    state. OS or organizational single sign-on can still recognize an account.
+   Relaunch only if authorized and confirm no previous mailbox appears
+   before fresh verification.
 
 If Chromium closes, retry with **Sign in**. For a busy profile, close the
 owning app and inspect its status. Never delete an unexplained browser lock
 or attach to another browser. A rejected service read after sign-in can mean
 the account or build requires capabilities this adapter lacks. Record the
-phase and sanitized outcome only. Do not supply a HAR, token or custom header.
+phase, date, browser version, known client build and sanitized outcome only.
+Separate a missing executable or profile lock, unsupported redirect, denied
+login, startup refusal, identity mismatch and request or response mismatch.
+If the UI cannot distinguish a phase, record it as unknown. Never collect
+screenshots of live mail, raw URLs, headers, profile files, cookies, HARs,
+debug-pipe traffic, body text or identifiers. Do not supply custom headers.
 
 ### Browser check without an account
 
@@ -112,6 +134,73 @@ cargo test --locked -p outlook-web private_chrome_pipe_and_restart -- --ignored
 ```
 
 This optional check uses a temporary profile and an installed headless browser.
+The disposable test build disables host resolution and avoids a desktop
+keyring prompt. The visible live launch retains its normal credential store.
 It intercepts the Outlook document before dispatch and substitutes synthetic
-responses for startup, page and thread calls. It exercises the pipe, isolated
+responses for startup, hierarchy counts, page, thread and item calls. It exercises the pipe, isolated
 world, response projection, restart and local cleanup. It does not establish live service authorization.
+
+## Exercise synthetic storage
+
+Run one reader at a time. For an isolated run, first set
+`export XDG_STATE_HOME="$(mktemp -d)"` in a temporary shell. Keep that
+shell for the restart. These commands use synthetic data only.
+
+```bash
+cargo test --locked -p outlook-store
+cargo run --locked -- --demo-persistent
+cargo run --locked --features desktop -- --demo-persistent
+cargo run --locked --features desktop -- --demo-persistent interrupted
+cargo run --locked --features desktop -- --demo-persistent offline
+cargo run --locked -- --demo-persistent offline
+cargo run --locked -- --demo-persistent switch
+cargo run --locked -- --demo-persistent interrupted
+```
+
+1. In a fresh persistent reader, open **Field guide proofs**. Press **Enter**
+   and wait for two messages. Close with **Ctrl+W**. The interrupted desktop
+   scenario stages a refresh and drops it before commit. Reopen offline.
+   Both messages and the last successful refresh time should remain. The
+   terminal interrupted scenario only inspects the previous snapshot.
+2. In the regular persistent reader, use **F6** to switch from Alex to Noura.
+   Verify one Arabic conversation and no designs from Alex. The accounts
+   deliberately reuse IDs. Switch back and check the repaired thread.
+3. In Archive, press **End**, then **Down** to load another page. Repeat
+   once, then **End**. Expect journal 100, with no duplicate boundary at
+   79. Press **F5**. Keep the same selection. Repeat with a restart between
+   pages. An offline launch can show only the committed prefix.
+4. Switch with **D**, resize below 940 logical pixels, toggle folders with
+   **F9** and check the Arabic and English paragraphs. The time in the
+   status bar is the last completed folder refresh in UTC.
+
+The following independent scenarios also accept `--demo-persistent`. Use
+fresh state for the original failed reply. An offline persistent launch
+without an existing snapshot must report missing mail.
+
+```bash
+cargo run --locked --features desktop -- --demo slow
+cargo run --locked --features desktop -- --demo network
+cargo run --locked --features desktop -- --demo offline
+cargo run --locked --features desktop -- --demo interrupted
+cargo run --locked --features desktop -- --demo expired
+cargo run --locked --features desktop -- --demo denied
+cargo run --locked --features desktop -- --demo partial
+cargo run --locked --features desktop -- --demo switch
+```
+
+Switch folders during the slow refresh or press **Esc**. The previous
+response must not change the new selection. Network exhaustion, interruption
+and offline startup leave a readable snapshot. Expiry and denial clear the
+view. **Retry demo** restores the synthetic reader without any browser.
+Partial opens the failed reply. Switch starts with the second account.
+In-memory offline and interrupted modes use preloaded fixtures.
+
+To remove each synthetic account with the persistent reader closed, run
+
+```bash
+cargo run --locked -- --forget-demo
+cargo run --locked -- --forget-demo switch
+```
+
+This removes logical records from the demo database. It neither clears
+Chromium state nor securely erases SQLite files.

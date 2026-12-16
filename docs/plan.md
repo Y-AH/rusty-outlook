@@ -5,12 +5,12 @@ The [tracker](tracker.md) owns progress. The [project context](context.md)
 records the original investigation and [open questions](open-questions.md)
 lists decisions that could change the plan.
 
-## Proposed architecture
+## Architecture
 
 | Area | Responsibility | Dependency boundary |
 |---|---|---|
 | `crates/app` | Launch, GPUI views, keyboard focus, selection and account status | Reads view models and issues user commands. |
-| `crates/core` | Mailbox rules, sync coordination, read-only policy and typed outcomes | Depends on narrow service and storage interfaces. |
+| `crates/core` | Typed IDs, merge rules, provider-independent pages and thread outcomes | Pure domain logic. |
 | Browser session | Interactive login, lifecycle, session expiry and sign-out | Owns a dedicated profile. Returns account and session state. |
 | Outlook Web adapter | Folder, list, thread, item and calendar operations | Maps wire responses and per-item failures into domain values. |
 | Store | SQLite migrations, mailbox isolation, checkpoints and optional search | Publishes committed snapshots. Never holds a transaction across a network request. |
@@ -19,8 +19,8 @@ lists decisions that could change the plan.
 The experimental [outlook-web crate](../crates/web/) owns the browser session
 and wire adapter under [ADR 0004](adr/0004-chromium-read-session.md).
 The app runs blocking reads on one worker and delivers typed updates to GPUI.
-Keep the synthetic provider independent. Evaluate SQLite when persistence
-has an approved scope.
+Both providers stage snapshots under [ADR 0005](adr/0005-reader-refresh.md).
+[SQLite](../crates/store/) is enabled only for explicit synthetic persistence.
 
 ## Phase 0 — Investigation and foundation
 

@@ -61,7 +61,7 @@ the instance key when available or the server offset with the same stale-page ru
 A terminal session failure, sign-out or reconnect drops the in-memory mailbox. Ignore
 replies from a superseded worker, including a pending Inbox. The
 [reader model tests](../../crates/app/src/live.rs) exercise late results,
-duplicate selection and unread preservation with synthetic data. Live effects
+partial retry and unread preservation with synthetic data. Live effects
 are still unverified.
 
 ## Synthetic persistence and synchronization
@@ -75,9 +75,12 @@ finish before the next command. Only transient reads are retried, up to two
 times after 250 and 500 ms. A connection failure, authorization refusal,
 expiry or failed identity check clears the live view. A temporary offline
 read keeps the previous view marked stale until the next identity check.
-Manual refresh requests the first page and selected thread again. Checkpoints
-for incomplete threads cannot advance. A first-page replacement can remove a
-selection outside that page. Other cached threads remain available in memory.
+Manual refresh rebuilds the loaded prefix in at most eight pages and
+refreshes the selected conversation if still present. Selection follows
+the conversation ID. Rows outside the replacement prefix need paging again.
+Other cached threads stay in memory. Failed or truncated threads cannot
+advance their sync state. Rate limiting requires a later manual retry.
+The [worker decision](../adr/0005-reader-refresh.md) records the tradeoffs.
 
 The [store](../../crates/store/src/lib.rs) persists only synthetic snapshots.
 A database error leaves the previous snapshot intact. Reopen in offline mode
