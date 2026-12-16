@@ -40,7 +40,7 @@ pub(super) fn page() -> Value {
 pub(super) fn thread() -> Value {
     single(
         json!({"Conversation":{"ConversationId":{"Id":"Ab"},"TotalConversationNodesCount":3,
-        "ConversationNodes":[{"Items":[
+        "ConversationNodes":[{"InternetMessageId":"<synthetic>","ParentInternetMessageId":"<parent>","IsRootNode":false,"Items":[
           {"__type":"Message:#Exchange","ItemId":{"Id":"one"},"ParentFolderId":{"Id":"S"},
            "UniqueBody":{"BodyType":"Text","Value":"https://track.invalid/link"}},
           {"__type":"MeetingRequest:#Exchange","ItemId":{"Id":"two"}},
@@ -87,6 +87,12 @@ fn opening_mail_only_reads_and_preserves_folder_state() {
     assert_eq!(mail.next_page().unwrap().position(), &Position::Offset(2));
     let id = "Ab".parse().unwrap();
     let messages = service.thread(&id, None, &[]).unwrap();
+    assert_eq!(messages.nodes[0].message.as_str(), "<synthetic>");
+    assert_eq!(
+        messages.nodes[0].parent.as_ref().unwrap().as_str(),
+        "<parent>"
+    );
+    assert_eq!(messages.nodes[0].items.len(), 3);
     assert_eq!(messages.unsupported, 1);
     assert!(messages.truncated);
     mail.thread_mut(id.clone())

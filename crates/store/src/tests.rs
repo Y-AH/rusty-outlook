@@ -29,6 +29,12 @@ fn fixture(account: &str, mailbox: &str, label: &str) -> Mailbox {
     };
     mail.replace_page(vec![row], Some(Position::Offset(1)));
     let t = mail.thread_mut("Ab".parse().unwrap());
+    t.merge_node(outlook_core::ConversationNode {
+        message: "<A>".parse().unwrap(),
+        parent: Some("<B>".parse().unwrap()),
+        root: Some(false),
+        items: vec!["item".parse().unwrap()],
+    });
     t.sync_state = Some("opaque".into());
     t.merge([
         Ok(ItemUpdate {
@@ -64,7 +70,7 @@ fn migration_from_v1_keeps_data_and_refuses_newer_schema() {
         mail.thread(&"Ab".parse().unwrap()).unwrap().sync_state,
         None
     );
-    db.0.execute_batch("PRAGMA user_version=3").unwrap();
+    db.0.execute_batch("PRAGMA user_version=4").unwrap();
     drop(db);
     assert!(Store::open(&path).is_err());
 }
@@ -109,6 +115,8 @@ fn restart_keeps_overlap_history_representations_failures_and_omitted_fields() {
     assert!(!f.rows()[0].unread.is_unread_in_folder());
     let t = mail.thread(&"Ab".parse().unwrap()).unwrap();
     assert_eq!(t.sync_state.as_deref(), Some("opaque"));
+    assert_eq!(t.nodes()[0].parent.as_ref().unwrap().as_str(), "<B>");
+    assert_eq!(t.nodes()[0].items[0], t.items()[0].id);
     assert_eq!(t.failed()[0].as_str(), "Item");
     assert_eq!(t.items()[0].folder.as_ref().unwrap().as_str(), "Sent");
     assert!(matches!(t.items()[0].unique_body(), Some(Body::Html(_))));
@@ -190,4 +198,25 @@ fn account_mailbox_and_view_are_independent_even_after_forget() {
             .unwrap(),
         4
     );
+}
+
+#[test]
+fn migration_from_v2_preserves_thread_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("demo");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(V1).unwrap();
+    db.execute_batch(V2).unwrap();
+    db.execute_batch(
+        "INSERT INTO snapshots VALUES(1,'demo','primary','all/delivery-desc','In',NULL);
+        INSERT INTO folders VALUES(1,'In','Inbox',NULL,2,'[null,null,0,[]]');
+        INSERT INTO threads VALUES(1,'Ab',0,0,'state');",
+    )
+    .unwrap();
+    drop(db);
+    let mut db = Store::open(&path).unwrap();
+    let mail = db.load("demo", "primary", View::All).unwrap().unwrap();
+    let thread = mail.thread(&"Ab".parse().unwrap()).unwrap();
+    assert!(thread.nodes().is_empty());
+    assert_eq!(thread.sync_state.as_deref(), Some("state"));
 }

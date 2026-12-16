@@ -25,7 +25,9 @@ the previous request. A repeated row replaces its summary in place. Keep the
 last page's rows and stop on a repeated instance key or a non-increasing offset.
 
 [Thread updates](../../crates/core/src/thread.rs) are keyed by item ID within
-a conversation. An omitted body, a supplied value and a removal are distinct
+a conversation. When supplied, Internet message IDs link conversation nodes
+to parents. Each node can reference several distinct mailbox item IDs.
+An omitted body, a supplied value and a removal are distinct
 for each representation. The wire signals for removal remain an
 [open question](../open-questions.md). Read the unique plain text first, then
 normalized plain text, then a labeled preview. Otherwise report unavailable

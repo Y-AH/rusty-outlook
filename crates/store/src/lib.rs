@@ -23,6 +23,15 @@ CREATE TABLE failures (
 );
 PRAGMA user_version=2;";
 
+const V3: &str = "
+CREATE TABLE nodes (
+    scope INTEGER NOT NULL, conversation TEXT NOT NULL, message TEXT NOT NULL,
+    parent TEXT, root INTEGER, items TEXT NOT NULL,
+    UNIQUE(scope,conversation,message),
+    FOREIGN KEY(scope,conversation) REFERENCES threads(scope,conversation) ON DELETE CASCADE
+);
+PRAGMA user_version=3;";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum View {
     All,
@@ -112,7 +121,10 @@ impl Store {
         if version < 2 {
             tx.execute_batch(V2)?;
         }
-        if version > 2 {
+        if version < 3 {
+            tx.execute_batch(V3)?;
+        }
+        if version > 3 {
             return Err(Error::InvalidQuery);
         }
         tx.commit()?;
@@ -190,6 +202,22 @@ impl Store {
                 "INSERT INTO threads VALUES(?,?,?,?,?)",
                 params![scope, cid, t.unsupported, t.truncated, t.sync_state],
             )?;
+            for node in t.nodes() {
+                let items =
+                    serde_json::json!(node.items.iter().map(|i| i.as_str()).collect::<Vec<_>>())
+                        .to_string();
+                tx.execute(
+                    "INSERT INTO nodes VALUES(?,?,?,?,?,?)",
+                    params![
+                        scope,
+                        cid,
+                        node.message.as_str(),
+                        node.parent.as_ref().map(|p| p.as_str()),
+                        node.root,
+                        items
+                    ],
+                )?;
+            }
             for failed in t.failed() {
                 tx.execute(
                     "INSERT INTO failures VALUES(?,?,?)",
@@ -312,6 +340,7 @@ fn load_threads(db: &Connection, scope: i64, mail: &mut Mailbox) -> Result<()> {
     let mut bodies=db.prepare("SELECT representation,format,content FROM bodies WHERE scope=? AND conversation=? AND item=?")?;
     let mut failures =
         db.prepare("SELECT item FROM failures WHERE scope=? AND conversation=? ORDER BY rowid")?;
+    let mut nodes=db.prepare("SELECT message,parent,root,items FROM nodes WHERE scope=? AND conversation=? ORDER BY rowid")?;
     let mut ts = threads.query([scope])?;
     while let Some(r) = ts.next()? {
         let cid: String = r.get(0)?;
@@ -321,6 +350,17 @@ fn load_threads(db: &Connection, scope: i64, mail: &mut Mailbox) -> Result<()> {
         t.sync_state = r
             .get::<_, Option<String>>(3)?
             .filter(|s| !s.trim().is_empty());
+        let mut links = nodes.query(params![scope, cid])?;
+        while let Some(n) = links.next()? {
+            let ids: Vec<String> =
+                serde_json::from_str(&n.get::<_, String>(3)?).map_err(|_| Error::InvalidQuery)?;
+            t.merge_node(outlook_core::ConversationNode {
+                message: parse(n.get(0)?)?,
+                parent: n.get::<_, Option<String>>(1)?.map(parse).transpose()?,
+                root: n.get(2)?,
+                items: ids.into_iter().map(parse).collect::<Result<_>>()?,
+            });
+        }
         let mut rows = items.query(params![scope, cid])?;
         while let Some(i) = rows.next()? {
             let item: String = i.get(0)?;

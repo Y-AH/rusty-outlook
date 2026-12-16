@@ -48,6 +48,7 @@ async function (request) {
         "ConversationId","ConversationTopic","LastDeliveryTime","InstanceKey",
         "LastSender","Mailbox","Name","EmailAddress","UniqueSenders","Preview",
         "HasAttachments","ConversationNodes","TotalConversationNodesCount",
+        "InternetMessageId","ParentInternetMessageId","IsRootNode",
         "SyncState","__type","ItemId","Id","From","Sender","UniqueBody",
         "NormalizedBody","BodyType","Value","IsTruncated"
     ]);

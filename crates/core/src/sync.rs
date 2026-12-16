@@ -8,6 +8,7 @@ pub struct Page {
 
 #[derive(Default)]
 pub struct Messages {
+    pub nodes: Vec<crate::ConversationNode>,
     pub failed: Vec<ItemId>,
     pub sync_state: Option<String>,
     pub items: Vec<ItemUpdate>,
@@ -17,6 +18,9 @@ pub struct Messages {
 
 impl Thread {
     pub fn apply(&mut self, messages: Messages) {
+        for node in messages.nodes {
+            self.merge_node(node);
+        }
         self.truncated = messages.truncated;
         self.unsupported = messages.unsupported;
         self.merge(

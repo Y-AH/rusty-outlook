@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::{AccountId, Change, ConversationId, FolderId, MailboxId, Thread, UnreadCounts};
@@ -149,7 +150,7 @@ pub struct Mailbox {
     folders: Vec<Folder>,
     active: Option<usize>,
     generation: u64,
-    threads: HashMap<ConversationId, Thread>,
+    threads: HashMap<ConversationId, Arc<Thread>>,
 }
 
 impl Mailbox {
@@ -172,7 +173,7 @@ impl Mailbox {
         &self.id
     }
     pub fn threads(&self) -> impl Iterator<Item = (&ConversationId, &Thread)> {
-        self.threads.iter()
+        self.threads.iter().map(|(id, t)| (id, t.as_ref()))
     }
 
     /// Restore a committed view without replaying pages. Invalid checkpoints
@@ -298,11 +299,11 @@ impl Mailbox {
     }
 
     pub fn thread(&self, id: &ConversationId) -> Option<&Thread> {
-        self.threads.get(id)
+        self.threads.get(id).map(Arc::as_ref)
     }
 
     pub fn thread_mut(&mut self, id: ConversationId) -> &mut Thread {
-        self.threads.entry(id).or_default()
+        Arc::make_mut(self.threads.entry(id).or_default())
     }
 }
 

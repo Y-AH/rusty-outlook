@@ -30,6 +30,7 @@ identifier!(MailboxId);
 identifier!(FolderId);
 identifier!(ConversationId);
 identifier!(ItemId);
+identifier!(InternetMessageId);
 
 #[cfg(test)]
 mod tests {

@@ -380,10 +380,38 @@ pub(super) fn thread(data: &Value, requested: &ConversationId) -> Result<Message
         if !node.is_object() {
             return Err(Error::Protocol);
         }
-        if node["Items"].is_null() {
-            continue;
+        let items = if node["Items"].is_null() {
+            &[][..]
+        } else {
+            array(&node["Items"])?
+        };
+        if !node["InternetMessageId"].is_null() {
+            let message = required(&node["InternetMessageId"])?
+                .parse()
+                .map_err(|_| Error::Protocol)?;
+            let parent = if node["ParentInternetMessageId"].is_null() {
+                None
+            } else {
+                Some(
+                    required(&node["ParentInternetMessageId"])?
+                        .parse()
+                        .map_err(|_| Error::Protocol)?,
+                )
+            };
+            messages.nodes.push(outlook_core::ConversationNode {
+                message,
+                parent,
+                root: node["IsRootNode"].as_bool(),
+                items: items
+                    .iter()
+                    .filter(|i| !i["ItemId"].is_null())
+                    .map(|i| id(&i["ItemId"]))
+                    .collect::<Result<_>>()?,
+            });
+        } else if items.is_empty() {
+            return Err(Error::Protocol);
         }
-        for item in array(&node["Items"])? {
+        for item in items {
             append_item(&mut messages, item, requested)?;
         }
     }

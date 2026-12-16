@@ -1,4 +1,4 @@
-use crate::{Change, FolderId, ItemId};
+use crate::{Change, FolderId, InternetMessageId, ItemId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Body {
@@ -53,8 +53,18 @@ impl Item {
     }
 }
 
+/// A node can describe multiple mailbox copies of the same Internet message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationNode {
+    pub message: InternetMessageId,
+    pub parent: Option<InternetMessageId>,
+    pub root: Option<bool>,
+    pub items: Vec<ItemId>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Thread {
+    nodes: Vec<ConversationNode>,
     pub sync_state: Option<String>,
     pub unsupported: usize,
     pub truncated: bool,
@@ -63,6 +73,28 @@ pub struct Thread {
 }
 
 impl Thread {
+    pub fn nodes(&self) -> &[ConversationNode] {
+        &self.nodes
+    }
+
+    pub fn merge_node(&mut self, node: ConversationNode) {
+        if let Some(old) = self.nodes.iter_mut().find(|n| n.message == node.message) {
+            if node.parent.is_some() {
+                old.parent = node.parent;
+            }
+            if node.root.is_some() {
+                old.root = node.root;
+            }
+            for id in node.items {
+                if !old.items.contains(&id) {
+                    old.items.push(id);
+                }
+            }
+        } else {
+            self.nodes.push(node);
+        }
+    }
+
     pub fn items(&self) -> &[Item] {
         &self.items
     }
