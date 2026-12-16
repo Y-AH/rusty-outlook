@@ -2,7 +2,34 @@
 
 Reviewed on 2026-12-16 using the [capture inventory](../context.md) and
 selected JavaScript bundles. This describes observed upstream behavior.
-The local client currently has no network adapter.
+The [experimental adapter](../../crates/web/src/lib.rs) implements a subset.
+The observed operations below do not establish live authorization.
+
+## Phase 1 adapter
+
+The [request builder](../../crates/web/src/wire.rs) admits three reads.
+The origin must be HTTPS on `outlook.office.com` or `outlook.cloud.microsoft`.
+Paths, actions, shapes and POST settings are fixed. Folder and conversation
+identifiers travel as data. The browser does not follow service redirects.
+
+| Read | Evidence and local behavior |
+|---|---|
+| `StartupData` at `/owa/startupdata.ashx` | October build `20261002003.15` included `owaUserConfig.SessionSettings` and `findFolders.Body.ResponseMessages.Items[].RootFolder.Folders`. Use the named hierarchy for listing. Require a single distinguished `inbox` independent of its label. No standalone count refresh yet. |
+| `FindConversation` at `/owa/service.svc` | December build `20261207005.06` returned direct `Body` results with `FolderId`, `IndexedOffset` and `TotalConversationsInView`. Request 50 rows in descending delivery order. Preserve folder and global counts separately. |
+| `GetConversationItems` at `/owa/service.svc` | Same December build returned one response message per requested conversation. Request one group, up to 100 items, without a sync checkpoint. Ask for text and discard HTML. Report unsupported types and known truncation. |
+
+Use the external directory tenant and user GUIDs as the account key and
+`MailboxGuid` as the mailbox key. Reject missing, shadow or explicit logons and
+different logon and mailbox email addresses. Recheck startup identity before
+publishing each page and thread. Require the requested folder or conversation
+ID and successful response class and code. Treat unexpected envelopes as
+errors. Request shapes are deliberately smaller than the captures. The
+plaintext options, browser cookie authorization and server effects still need
+live checks. See [synthetic tests](../../crates/web/src/tests.rs).
+
+There is no generic URL, receipt, read-state update, draft, delivery,
+attachment, meeting or mutation operation. Sign-in and rendering boundaries
+are defined in [ADR 0004](../adr/0004-chromium-read-session.md).
 
 ## Reading the evidence
 

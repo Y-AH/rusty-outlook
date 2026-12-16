@@ -1,0 +1,111 @@
+use std::{
+    env,
+    fs::{self, DirBuilder, File},
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
+
+use crate::{Error, Result};
+
+/// The directory lock is held until the child exits, including during cleanup.
+/// Refuse to adopt an arbitrary existing Chromium profile.
+pub(super) struct Profile {
+    _lock: File,
+    pub path: PathBuf,
+}
+
+const MARKER: &str = ".rusty-outlook-profile-v1";
+
+impl Profile {
+    pub fn open() -> Result<Self> {
+        let base = env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| {
+                env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute())
+                    .map(|p| p.join(".local/share"))
+            })
+            .ok_or(Error::Profile)?;
+        Self::at(&base.join("rusty-outlook"))
+    }
+
+    pub(super) fn at(root: &Path) -> Result<Self> {
+        private_dir(root)?;
+        let lock = File::open(root).map_err(|_| Error::Profile)?;
+        lock.try_lock().map_err(|_| Error::Profile)?;
+        let path = root.join("chromium");
+        let new = !path.try_exists().map_err(|_| Error::Profile)?;
+        private_dir(&path)?;
+        let marker = path.join(MARKER);
+        if new {
+            File::create_new(marker).map_err(|_| Error::Profile)?;
+        } else if !marker.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            return Err(Error::Profile);
+        }
+        Ok(Self { _lock: lock, path })
+    }
+
+    pub fn remove(self) -> Result<()> {
+        // Chromium uses a symlink here. exists() would follow its non-file target.
+        match self.path.join("SingletonLock").symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            _ => return Err(Error::Profile),
+        }
+        fs::remove_dir_all(self.path).map_err(|_| Error::Profile)
+    }
+}
+
+fn private_dir(path: &Path) -> Result<()> {
+    DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(path)
+        .map_err(|_| Error::Profile)?;
+    let meta = path.symlink_metadata().map_err(|_| Error::Profile)?;
+    if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+        return Err(Error::Profile);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn exclusive_profile_survives_shutdown_and_only_sign_out_removes_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("rusty-outlook");
+        let first = Profile::at(&root).unwrap();
+        let marker = first.path.join("synthetic");
+        fs::write(&marker, "test").unwrap();
+        assert!(Profile::at(&root).is_err());
+        drop(first);
+        let resumed = Profile::at(&root).unwrap();
+        assert!(marker.exists());
+        let lock = resumed.path.join("SingletonLock");
+        symlink("host-123", &lock).unwrap();
+        assert!(resumed.remove().is_err());
+        fs::remove_file(lock).unwrap();
+        Profile::at(&root).unwrap().remove().unwrap();
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn never_adopt_or_delete_foreign_or_linked_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("rusty-outlook");
+        let other = temp.path().join("personal");
+        let path = root.join("chromium");
+        private_dir(&other).unwrap();
+        private_dir(&path).unwrap();
+        assert!(Profile::at(&root).is_err());
+        fs::remove_dir(&path).unwrap();
+        symlink(&other, &path).unwrap();
+        assert!(Profile::at(&root).is_err());
+        assert!(other.is_dir());
+    }
+}

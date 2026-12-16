@@ -1,0 +1,164 @@
+//! A private, NUL-delimited Chrome DevTools Protocol connection. No listener,
+//! port discovery, external attachment or process-name based cleanup.
+use crate::{Error, Result, profile::Profile};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, ErrorKind, Write},
+    os::unix::net::UnixStream,
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+pub(super) struct Pipe {
+    child: Child,
+    socket: BufReader<UnixStream>,
+    cancelled: Arc<AtomicBool>,
+    serial: u64,
+    _profile: Profile,
+}
+
+impl Pipe {
+    pub fn launch(profile: Profile, cancelled: Arc<AtomicBool>, headless: bool) -> Result<Self> {
+        let binary = [
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+        ]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+        .ok_or(Error::Browser)?;
+        let (socket, child) = UnixStream::pair().map_err(|_| Error::Browser)?;
+        socket
+            .set_read_timeout(Some(Duration::from_millis(150)))
+            .map_err(|_| Error::Browser)?;
+        socket
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .map_err(|_| Error::Browser)?;
+        // Map stdin/stdout onto Chromium's inherited descriptors before exec.
+        // All variable arguments are passed verbatim, outside the shell program.
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                r#"exec "$@" 3<&0 4>&1 </dev/null >/dev/null"#,
+                "rusty-outlook",
+                binary,
+            ])
+            .arg(format!(
+                "--user-data-dir={}",
+                profile.path.to_str().ok_or(Error::Profile)?
+            ))
+            .args([
+                "--remote-debugging-pipe",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-networking",
+                "--disable-sync",
+                "--disable-gpu",
+                "--disable-session-crashed-bubble",
+            ])
+            .stdin(Stdio::from(std::os::fd::OwnedFd::from(
+                child.try_clone().map_err(|_| Error::Browser)?,
+            )))
+            .stdout(Stdio::from(std::os::fd::OwnedFd::from(child)))
+            .stderr(Stdio::null());
+        if headless {
+            command.arg("--headless=new");
+        }
+        let child = command
+            .arg("about:blank")
+            .spawn()
+            .map_err(|_| Error::Browser)?;
+        Ok(Self {
+            child,
+            socket: BufReader::new(socket),
+            cancelled,
+            serial: 0,
+            _profile: profile,
+        })
+    }
+
+    pub fn send(&mut self, session: Option<&str>, method: &str, params: Value) -> Result<u64> {
+        self.serial += 1;
+        let mut message = json!({"id":self.serial,"method":method,"params":params});
+        if let Some(session) = session {
+            message["sessionId"] = json!(session);
+        }
+        let mut bytes = serde_json::to_vec(&message).map_err(|_| Error::Browser)?;
+        bytes.push(0);
+        self.socket
+            .get_mut()
+            .write_all(&bytes)
+            .map_err(|_| Error::Browser)?;
+        Ok(self.serial)
+    }
+
+    pub fn next(&mut self, deadline: Instant) -> Result<Value> {
+        let mut bytes = Vec::new();
+        loop {
+            if self.cancelled.load(Ordering::Relaxed) {
+                return Err(Error::Browser);
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::Offline);
+            }
+            let buf = match self.socket.fill_buf() {
+                Ok([]) => return Err(Error::Browser),
+                Ok(buf) => buf,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
+                Err(_) => return Err(Error::Browser),
+            };
+            let end = buf.iter().position(|c| *c == 0);
+            let used = end.unwrap_or(buf.len());
+            if bytes.len() + used > 32 * 1024 * 1024 {
+                return Err(Error::Protocol);
+            }
+            bytes.extend_from_slice(&buf[..used]);
+            self.socket.consume(used + usize::from(end.is_some()));
+            if end.is_some() {
+                return serde_json::from_slice(&bytes).map_err(|_| Error::Browser);
+            }
+        }
+    }
+
+    pub fn call(&mut self, session: Option<&str>, method: &str, params: Value) -> Result<Value> {
+        let id = self.send(session, method, params)?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let mut event = self.next(deadline)?;
+            if event["id"] == id {
+                if event["error"].is_object() {
+                    return Err(Error::Browser);
+                }
+                return Ok(event["result"].take());
+            }
+        }
+    }
+}
+
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        let _ = self.send(None, "Browser.close", json!({}));
+        for _ in 0..60 {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

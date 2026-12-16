@@ -1,0 +1,359 @@
+use base64::prelude::*;
+use serde_json::{Value, json};
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
+use url::Url;
+
+use crate::{Error, Read, Result, Transport, pipe::Pipe, profile::Profile};
+
+const START: &str = "https://outlook.office.com/owa/";
+// This extra policy is intersected with the site's own policy. The browser
+// may run the sign-in bootstrap but cannot fetch mailbox data. Its attempted
+// startup POST is intercepted at the request stage and never dispatched.
+const BOOT_POLICY: &str = concat!(
+    "default-src 'none'; base-uri 'self'; worker-src 'none'; ",
+    "script-src 'unsafe-inline' https://res.public.onecdn.static.microsoft https://res.cdn.office.net; ",
+    "style-src 'unsafe-inline' https://res.public.onecdn.static.microsoft; ",
+    "frame-src https://login.microsoftonline.com https://login.live.com; ",
+    "form-action https://login.microsoftonline.com https://login.live.com; ",
+    "connect-src https://login.microsoftonline.com https://login.live.com ",
+    "https://res.public.onecdn.static.microsoft https://res.cdn.office.net ",
+    "https://outlook.office.com/owa/startupdata.ashx https://outlook.cloud.microsoft/owa/startupdata.ashx"
+);
+const LANDING: &str = "<!doctype html><meta charset=utf-8><title>Rusty Outlook</title><p>Rusty Outlook is checking this session. Keep this window open while using the native reader.</p>";
+
+pub(super) struct Browser {
+    pipe: Pipe,
+    session: String,
+    context: u64,
+}
+
+fn field(data: &Value, key: &str) -> Result<String> {
+    data[key].as_str().map(String::from).ok_or(Error::Browser)
+}
+
+fn status(code: u64) -> Result<()> {
+    match code {
+        200 => Ok(()),
+        0 | 301 | 302 | 303 | 307 | 308 | 401 | 440 => Err(Error::Expired),
+        403 | 451 => Err(Error::AccessDenied),
+        408 | 429 | 500..=599 => Err(Error::Offline),
+        100..=599 => Err(Error::Http(code as u16)),
+        _ => Err(Error::Protocol),
+    }
+}
+
+fn landing(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| {
+        matches!(
+            url.origin().ascii_serialization().as_str(),
+            "https://outlook.office.com" | "https://outlook.cloud.microsoft"
+        ) && url.username().is_empty()
+            && url.password().is_none()
+            && matches!(
+                url.path(),
+                "/owa/" | "/mail/" | "/owa" | "/mail" | "/mail/inbox"
+            )
+    })
+}
+
+impl Browser {
+    pub fn open(cancelled: Arc<AtomicBool>) -> Result<Self> {
+        let pipe = Pipe::launch(Profile::open()?, cancelled, false)?;
+        let mut browser = Self::attach(pipe)?;
+        browser.sign_in(false, false)?;
+        Ok(browser)
+    }
+
+    fn attach(mut pipe: Pipe) -> Result<Self> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let target = loop {
+            let mut result = pipe.call(None, "Target.getTargets", json!({}))?;
+            if let Some(info) = result["targetInfos"].as_array_mut().and_then(|infos| {
+                infos
+                    .iter()
+                    .find(|t| t["type"] == "page" && t["url"] == "about:blank")
+            }) {
+                break field(info, "targetId")?;
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::Browser);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let result = pipe.call(
+            None,
+            "Target.attachToTarget",
+            json!({"targetId":target,"flatten":true}),
+        )?;
+        let session = field(&result, "sessionId")?;
+        Ok(Self {
+            pipe,
+            session,
+            context: 0,
+        })
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.pipe.call(Some(&self.session), method, params)
+    }
+
+    fn sign_in(&mut self, synthetic: bool, mut interactive: bool) -> Result<()> {
+        self.call("Page.enable", json!({}))?;
+        self.call("Network.setBypassServiceWorker", json!({"bypass":true}))?;
+        self.call("Network.setCacheDisabled", json!({"cacheDisabled":true}))?;
+        // Let Chromium follow the interactive authentication redirects. Replace
+        // the final document *before* Outlook scripts can render or select mail.
+        let mut patterns = [
+            "https://outlook.office.com/*",
+            "https://outlook.cloud.microsoft/*",
+        ]
+        .map(|pattern| {
+            json!({"urlPattern":pattern,"resourceType":"Document",
+                "requestStage": if synthetic {"Request"} else {"Response"}})
+        })
+        .to_vec();
+        if interactive {
+            for host in ["outlook.office.com", "outlook.cloud.microsoft"] {
+                patterns.push(json!({"urlPattern":format!("https://{host}/owa/startupdata.ashx*"),"requestStage":"Request"}));
+            }
+        }
+        self.call("Fetch.enable", json!({"patterns":patterns}))?;
+        let mut nav = self
+            .pipe
+            .send(Some(&self.session), "Page.navigate", json!({"url":START}))?;
+        let deadline = Instant::now() + Duration::from_secs(900);
+        let mut parked = None;
+        let frame = loop {
+            let event = self.pipe.next(deadline)?;
+            if event["id"] == nav
+                && (!event["result"]["errorText"].is_null() || !event["error"].is_null())
+            {
+                return Err(Error::Offline);
+            }
+            let p = &event["params"];
+            if !event["error"].is_null() {
+                return Err(Error::Browser);
+            }
+            match event["method"].as_str() {
+                Some("Fetch.requestPaused") => {
+                    let request = &p["requestId"];
+                    if !p["responseErrorReason"].is_null() {
+                        return Err(Error::Offline);
+                    }
+                    if !synthetic && p["responseStatusCode"].is_null() {
+                        self.pipe.send(
+                            Some(&self.session),
+                            "Fetch.failRequest",
+                            json!({"requestId":request,"errorReason":"BlockedByClient"}),
+                        )?;
+                        if !interactive {
+                            continue;
+                        }
+                        interactive = false;
+                        nav = self.pipe.send(
+                            Some(&self.session),
+                            "Page.navigate",
+                            json!({"url":START}),
+                        )?;
+                        continue;
+                    }
+                    let code = if synthetic {
+                        200
+                    } else {
+                        p["responseStatusCode"].as_u64().ok_or(Error::Protocol)?
+                    };
+                    if matches!(code, 301 | 302 | 303 | 307 | 308) {
+                        self.pipe.send(
+                            Some(&self.session),
+                            "Fetch.continueRequest",
+                            json!({"requestId":request}),
+                        )?;
+                        continue;
+                    }
+                    status(code)?;
+                    let url = field(&p["request"], "url")?;
+                    if !(landing(&url)
+                        || (interactive && url.ends_with("/mail/oauthRedirect.html")))
+                    {
+                        return Err(Error::Protocol);
+                    }
+                    if interactive {
+                        let mut headers = p["responseHeaders"]
+                            .as_array()
+                            .ok_or(Error::Protocol)?
+                            .clone();
+                        headers.push(json!({"name":"Content-Security-Policy","value":BOOT_POLICY}));
+                        self.pipe.send(
+                            Some(&self.session),
+                            "Fetch.continueResponse",
+                            json!({
+                                "requestId":request,"responseCode":200,"responseHeaders":headers
+                            }),
+                        )?;
+                        continue;
+                    }
+                    parked = Some(field(p, "frameId")?);
+                    self.pipe.send(Some(&self.session),"Fetch.fulfillRequest",json!({
+                        "requestId":request,"responseCode":200,
+                        "responseHeaders":[
+                            {"name":"Content-Type","value":"text/html; charset=utf-8"},
+                            {"name":"Cache-Control","value":"no-store"},
+                            {"name":"Content-Security-Policy","value":"default-src 'none'; connect-src 'self'; base-uri 'none'; form-action 'none'"}
+                        ],"body":BASE64_STANDARD.encode(LANDING)
+                    }))?;
+                }
+                Some("Page.frameNavigated") if p["frame"]["parentId"].is_null() => {
+                    let frame = &p["frame"];
+                    let url = field(frame, "url")?;
+                    if Url::parse(&url).is_ok_and(|u| {
+                        u.query_pairs()
+                            .any(|(k, v)| k == "error" && v == "access_denied")
+                    }) {
+                        return Err(Error::AccessDenied);
+                    }
+                    if frame["unreachableUrl"].is_string() {
+                        return Err(Error::Offline);
+                    }
+                    if let Some(id) = &parked
+                        && frame["id"] == *id
+                        && landing(&url)
+                    {
+                        break id.clone();
+                    }
+                }
+                Some("Target.detachedFromTarget" | "Inspector.targetCrashed") => {
+                    return Err(Error::Browser);
+                }
+                _ => (),
+            }
+        };
+        // A reload must never substitute the full mail UI for this document.
+        self.call("Fetch.enable",json!({"patterns":[{"urlPattern":"*","resourceType":"Document","requestStage":"Request"}]}))?;
+        let world = self.call(
+            "Page.createIsolatedWorld",
+            json!({"frameId":frame,"worldName":"rusty-outlook"}),
+        )?;
+        self.context = world["executionContextId"].as_u64().ok_or(Error::Browser)?;
+        Ok(())
+    }
+
+    pub fn alive(&mut self) -> Result<()> {
+        let result = self.call(
+            "Runtime.evaluate",
+            json!({"expression":"['https://outlook.office.com','https://outlook.cloud.microsoft'].includes(location.origin)",
+            "contextId":self.context,"returnByValue":true}),
+        )?;
+        if result["result"]["value"] != true {
+            return Err(Error::Expired);
+        }
+        Ok(())
+    }
+}
+
+impl Transport for Browser {
+    fn startup(&mut self) -> Result<Value> {
+        match self.read(Read::Startup) {
+            Err(Error::Expired) => {
+                self.sign_in(false, true)?;
+                self.read(Read::Startup)
+            }
+            result => result,
+        }
+    }
+
+    fn read(&mut self, read: Read<'_>) -> Result<Value> {
+        let mut result = self.call(
+            "Runtime.callFunctionOn",
+            json!({
+                "functionDeclaration":include_str!("read.js"),
+                "executionContextId":self.context,
+                "arguments":[{"value":read.request()}],"awaitPromise":true,"returnByValue":true,
+            }),
+        )?;
+        let reply = &mut result["result"]["value"];
+        if reply["offline"] == true {
+            return Err(Error::Offline);
+        }
+        status(reply["status"].as_u64().ok_or(Error::Protocol)?)?;
+        if reply["data"].is_null() {
+            return Err(Error::Protocol);
+        }
+        Ok(reply["data"].take())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_landing_only() {
+        assert!(landing(START));
+        assert!(landing("https://outlook.office.com/mail/"));
+        for url in [
+            "http://outlook.office.com/mail/",
+            "https://outlook.office.com.evil.invalid/mail/",
+            "https://outlook.office.com@evil.invalid/mail/",
+            "https://outlook.office.com:8443/owa/",
+            "https://outlook.office.com/mail/other/",
+            "https://outlook.office.com/owa/service.svc",
+        ] {
+            assert!(!landing(url));
+        }
+    }
+
+    #[test]
+    fn denial_expiry_and_transient_errors_are_distinct() {
+        assert_eq!(status(403), Err(Error::AccessDenied));
+        for code in [0, 302, 401, 440] {
+            assert_eq!(status(code), Err(Error::Expired));
+        }
+        for code in [408, 429, 503] {
+            assert_eq!(status(code), Err(Error::Offline));
+        }
+        assert_eq!(status(417), Err(Error::Http(417)));
+    }
+
+    #[test]
+    #[ignore = "requires installed Chrome or Chromium, intercepts navigation before network"]
+    fn private_chrome_pipe_and_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("rusty-outlook");
+        for _ in 0..2 {
+            let profile = Profile::at(&root).unwrap();
+            let pipe = Pipe::launch(profile, Arc::new(AtomicBool::new(false)), true).unwrap();
+            let mut browser = Browser::attach(pipe).unwrap();
+            browser.sign_in(true, false).unwrap();
+            browser.alive().unwrap();
+            // Replace fetch only in this disposable isolated world. No requests
+            // are sent to Outlook even while exercising the production script.
+            browser
+                .call("Network.setBlockedURLs", json!({"urls":["*"]}))
+                .unwrap();
+            browser
+                .call(
+                    "Runtime.evaluate",
+                    json!({
+                        "contextId":browser.context,
+                        "expression":r#"globalThis.fetch = async (path, options) => {
+                    if (options.redirect !== 'manual' || options.mode !== 'same-origin'
+                        || options.credentials !== 'same-origin' || options.method !== 'POST'
+                        || path !== '/owa/startupdata.ashx?app=Mail') throw Error();
+                    return new Response(JSON.stringify({privateField: 1,
+                        owaUserConfig: {SessionSettings:{MailboxGuid:"synthetic",extra:2}}}));
+                }"#
+                    }),
+                )
+                .unwrap();
+            let data = browser.read(Read::Startup).unwrap();
+            assert_eq!(
+                data,
+                json!({"owaUserConfig":{"SessionSettings":{"MailboxGuid":"synthetic"}}})
+            );
+        }
+        Profile::at(&root).unwrap().remove().unwrap();
+    }
+}
