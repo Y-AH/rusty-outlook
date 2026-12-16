@@ -5,9 +5,11 @@ version.workspace = true
 publish.workspace = true
 
 [features]
-desktop = ["dep:gpui", "dep:gpui_platform"]
+desktop = ["dep:outlook-web", "dep:async-channel", "dep:gpui", "dep:gpui_platform"]
 
 [dependencies]
+outlook-web = { workspace = true, optional = true }
+async-channel = { version = "2", optional = true }
 outlook-core.workspace = true
 gpui = { version = "0.3", optional = true, default-features = false }
 gpui_platform = { version = "0.3", optional = true, default-features = false, features = ["wayland", "x11"] }

@@ -46,6 +46,22 @@ The [page tests](../../crates/core/tests/mailbox.rs),
 | Read-only mode | A user opens an unread conversation. | Issue no mailbox mutation or receipt. Preserve the unread state. |
 | Remote content | HTML contains tracking images, scripts or styles. | Skip HTML, keep plain URLs inert and fetch nothing from the message. |
 
+## Live reader boundary
+
+Only the explicit desktop `--connect` mode creates a browser worker. Publish
+the primary mailbox and signed-in address together after a successful first
+page and identity check. Start with no selected live conversation. A click,
+Enter or Down requests the first selected thread. Coalesce repeated selections,
+show unsupported or truncated content, and leave unread counts untouched.
+Opening a different folder starts its first page on demand. Load more uses
+the server offset with the same stale-page rules as the demo.
+
+A failed connection, sign-out or retry drops the in-memory mailbox. Ignore
+replies from a superseded worker, including a pending Inbox. The
+[reader model tests](../../crates/app/src/live.rs) exercise late results,
+duplicate selection and unread preservation with synthetic data. Live effects
+are still unverified.
+
 ## Remaining cases
 
 | Case | Input | Expected result |

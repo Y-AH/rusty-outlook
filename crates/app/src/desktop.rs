@@ -7,7 +7,11 @@ use gpui::{
 };
 use outlook_core::{Conversation, Folder, Item, Mailbox, ReadingText};
 
-use crate::demo;
+use crate::{
+    demo,
+    live::{self, Model, Worker},
+};
+use outlook_web::State;
 
 const INK: u32 = 0x1e2a3d;
 const MUTED: u32 = 0x5a697c;
@@ -17,10 +21,10 @@ const WASH: u32 = 0xeaf2ff;
 const SIDEBAR: u32 = 0xf5f7fa;
 const WHITE: u32 = 0xffffff;
 
-pub fn run(mail: Mailbox) -> ExitCode {
+pub fn run(mail: Option<Mailbox>) -> ExitCode {
     if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
         eprintln!(
-            "The desktop demo needs a display. Run without the desktop feature for terminal output."
+            "A graphical session is required. The terminal demo is available without the desktop feature."
         );
         return ExitCode::FAILURE;
     }
@@ -45,13 +49,19 @@ pub fn run(mail: Mailbox) -> ExitCode {
             cx.new(|cx| {
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
-                Reader {
-                    mail,
+                let connect = mail.is_none();
+                let mut reader = Reader {
+                    model: Model::new(mail),
+                    worker: None,
                     focus,
-                    selected: 0,
+                    selected: Some(0),
                     list_scroll: UniformListScrollHandle::new(),
                     body_scroll: ScrollHandle::new(),
+                };
+                if connect {
+                    reader.connect(cx);
                 }
+                reader
             })
         });
         cx.spawn(async move |cx| {
@@ -67,47 +77,126 @@ pub fn run(mail: Mailbox) -> ExitCode {
 }
 
 struct Reader {
-    mail: Mailbox,
+    model: Model,
+    worker: Option<Worker>,
     focus: FocusHandle,
-    selected: usize,
+    selected: Option<usize>,
     list_scroll: UniformListScrollHandle,
     body_scroll: ScrollHandle,
 }
 
 impl Reader {
+    fn connect(&mut self, cx: &mut Context<Self>) {
+        self.worker = None;
+        self.model.reset(State::AwaitingInteraction);
+        self.selected = None;
+        self.list_scroll = UniformListScrollHandle::new();
+        self.body_scroll = ScrollHandle::new();
+        let generation = self.model.generation;
+        let (worker, updates) = Worker::start();
+        self.worker = Some(worker);
+        cx.spawn(async move |this, cx| {
+            while let Ok(update) = updates.recv().await {
+                if this
+                    .update(cx, |reader, cx| {
+                        reader.model.apply(generation, update);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.model.reset(State::SignedOut);
+        self.selected = None;
+        self.worker = None;
+        if let Err(error) = outlook_web::sign_out() {
+            self.model.reset(State::Failed(error));
+        }
+        cx.notify();
+    }
+
+    fn mail(&self) -> &Mailbox {
+        self.model
+            .mail
+            .as_ref()
+            .expect("mailbox panes require a verified Inbox or demo")
+    }
+
     fn folder(&self) -> &Folder {
-        self.mail
+        self.mail()
             .active_folder()
-            .expect("demo opens with Inbox selected")
+            .expect("mailbox opens with Inbox selected")
+    }
+
+    fn more(&mut self, cx: &mut Context<Self>) {
+        if let Some(worker) = &self.worker
+            && let Some(request) = self.model.page_request()
+        {
+            worker.request(request);
+            cx.notify();
+        }
     }
 
     fn select_folder(&mut self, index: usize, cx: &mut Context<Self>) {
-        let id = self.mail.folders()[index].id.clone();
-        if self.folder().id != id {
-            self.mail.select_folder(&id);
-            self.select_row(0, cx);
+        let Some(mail) = self.model.mail.as_mut() else {
+            return;
+        };
+        let Some(folder) = mail.folders().get(index) else {
+            return;
+        };
+        let id = folder.id.clone();
+        if mail.active_folder().is_some_and(|f| f.id == id) {
+            return;
         }
+        mail.select_folder(&id);
+        self.model.page = None;
+        self.list_scroll = UniformListScrollHandle::new();
+        self.body_scroll.set_offset(Default::default());
+        self.selected = None;
+        if self.worker.is_none() {
+            self.select_row(0, cx);
+        } else if self.folder().rows().is_empty() {
+            self.more(cx);
+        }
+        cx.notify();
     }
 
     fn select_row(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.selected = index;
-        if !self.folder().rows().is_empty() {
-            self.list_scroll
-                .scroll_to_item(index, ScrollStrategy::Nearest);
+        if self.model.mail.is_none() || self.folder().rows().get(index).is_none() {
+            return;
         }
+        self.selected = Some(index);
+        self.list_scroll
+            .scroll_to_item(index, ScrollStrategy::Nearest);
         self.body_scroll.set_offset(Default::default());
+        if let Some(worker) = &self.worker
+            && let Some(request) = self.model.thread_request(index)
+        {
+            worker.request(request);
+        }
         cx.notify();
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
-        if let Some(row) = self.folder().rows().get(self.selected)
+        if self.worker.is_some() {
+            return;
+        }
+        if let Some(index) = self.selected
+            && let Some(row) = self.folder().rows().get(index)
             && self
-                .mail
+                .mail()
                 .thread(&row.id)
-                .is_some_and(|thread| !thread.failed().is_empty())
+                .is_some_and(|t| !t.failed().is_empty())
         {
             let id = row.id.clone();
-            demo::retry(self.mail.thread_mut(id));
+            demo::retry(self.model.mail.as_mut().unwrap().thread_mut(id));
             cx.notify();
         }
     }
@@ -121,12 +210,19 @@ impl Reader {
         if key.modifiers != Default::default() {
             return;
         }
-        let folders = self.mail.folders();
+        if self.model.mail.is_none() {
+            if key.key == "enter" && self.model.state != Some(State::AwaitingInteraction) {
+                self.connect(cx);
+            }
+            return;
+        }
+        let folders = self.mail().folders();
         let active = folders
             .iter()
             .position(|f| f.id == self.folder().id)
             .unwrap();
         match key.key.as_str() {
+            "enter" if self.selected.is_none() => self.select_row(0, cx),
             "enter" => self.retry(cx),
             "pageup" | "pagedown" => {
                 let mut offset = self.body_scroll.offset();
@@ -137,9 +233,18 @@ impl Reader {
             }
             "left" if active > 0 => self.select_folder(active - 1, cx),
             "right" if active + 1 < folders.len() => self.select_folder(active + 1, cx),
-            "up" if self.selected > 0 => self.select_row(self.selected - 1, cx),
-            "down" if self.selected + 1 < self.folder().rows().len() => {
-                self.select_row(self.selected + 1, cx)
+            "up" => {
+                if let Some(i) = self.selected.and_then(|i| i.checked_sub(1)) {
+                    self.select_row(i, cx);
+                }
+            }
+            "down" => {
+                let next = self.selected.map_or(0, |i| i + 1);
+                if next < self.folder().rows().len() {
+                    self.select_row(next, cx);
+                } else {
+                    self.more(cx);
+                }
             }
             _ => {}
         }
@@ -147,7 +252,7 @@ impl Reader {
 
     fn sidebar(&self, cx: &mut Context<Self>) -> Div {
         let folders = self
-            .mail
+            .mail()
             .folders()
             .iter()
             .enumerate()
@@ -162,11 +267,18 @@ impl Reader {
                 };
                 line()
                     .id(("folder", index))
+                    .flex_shrink_0()
                     .h_10()
                     .px_3()
                     .gap_3()
                     .rounded_md()
-                    .when(folder.parent.is_some(), |d| d.ml_5())
+                    .when(
+                        folder
+                            .parent
+                            .as_ref()
+                            .is_some_and(|id| self.mail().folder(id).is_some()),
+                        |d| d.ml_5(),
+                    )
                     .cursor_pointer()
                     .when(active, |d| {
                         d.bg(rgb(0xdceaff))
@@ -175,7 +287,7 @@ impl Reader {
                     })
                     .when(!active, |d| d.hover(|s| s.bg(rgb(0xe9edf3))))
                     .child(icon(path, if active { BLUE } else { MUTED }))
-                    .child(div().flex_1().child(folder_name(folder)))
+                    .child(div().flex_1().truncate().child(folder_name(folder)))
                     .when_some(folder.unread.filter(|n| *n > 0), |d, count| {
                         d.child(
                             div()
@@ -206,13 +318,22 @@ impl Reader {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Folders"),
             )
-            .children(folders)
+            .child(
+                div()
+                    .id("folders")
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .children(folders),
+            )
     }
 
     fn conversation_row(&self, index: usize, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let row = &self.folder().rows()[index];
         let unread = row.unread.is_unread_in_folder();
-        let selected = self.selected == index;
+        let selected = self.selected == Some(index);
         let clip = "M8 12l6-6a3 3 0 0 1 4 4L9 19a4 4 0 0 1-6-6l9-9a6 6 0 0 1 8 8l-8 8";
         div()
             .id(("row", index))
@@ -296,16 +417,38 @@ impl Reader {
             .child(
                 header()
                     .px_5()
-                    .child(folder_name(folder))
+                    .child(div().truncate().child(folder_name(folder)))
                     .when_some(folder.unread, |d, n| d.child(detail(format!("{n} unread")))),
             )
             .when(count > 0, |d| d.child(list))
-            .when(count == 0, |d| d.child(empty("This folder is empty")))
+            .when(count == 0, |d| {
+                d.child(empty(if self.model.page.is_some() {
+                    "Loading conversations…"
+                } else {
+                    "This folder is empty"
+                }))
+            })
+            .when(count > 0 && self.mail().next_page().is_some(), |d| {
+                d.child(
+                    line()
+                        .id("more")
+                        .h_10()
+                        .justify_center()
+                        .text_color(rgb(BLUE))
+                        .cursor_pointer()
+                        .child(if self.model.page.is_some() {
+                            "Loading…"
+                        } else {
+                            "Load more"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.more(cx))),
+                )
+            })
     }
 
     fn message(&self, item: &Item) -> Div {
         let sender = item.sender.as_deref().unwrap_or("Unknown sender");
-        let folder = item.folder.as_ref().and_then(|id| self.mail.folder(id));
+        let folder = item.folder.as_ref().and_then(|id| self.mail().folder(id));
         let (text, note) = match item.reading_text() {
             ReadingText::Unique(text) | ReadingText::Normalized(text) => (text, None),
             ReadingText::Preview(text) => (text, Some("Preview only")),
@@ -336,11 +479,15 @@ impl Reader {
     }
 
     fn reading_pane(&self, cx: &mut Context<Self>) -> Div {
-        let Some(row) = self.folder().rows().get(self.selected) else {
+        let Some(row) = self.selected.and_then(|i| self.folder().rows().get(i)) else {
             return empty("Select a conversation");
         };
-        let Some(thread) = self.mail.thread(&row.id) else {
-            return empty("This conversation is unavailable offline");
+        let Some(thread) = self.mail().thread(&row.id) else {
+            return empty(if self.worker.is_some() {
+                "Loading conversation…"
+            } else {
+                "This conversation is unavailable offline"
+            });
         };
         let n = thread.items().len();
         let label = if n == 1 {
@@ -359,6 +506,9 @@ impl Reader {
                     .child(div().truncate().child(row.subject.clone()))
                     .child(detail(label)),
             )
+            .when_some(self.model.notes.get(&row.id), |d, note| {
+                d.child(div().px_6().py_2().child(detail(note.clone())))
+            })
             .child(
                 div()
                     .id("thread")
@@ -408,15 +558,51 @@ impl Render for Reader {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .child(titlebar(window))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.sidebar(cx))
-                    .child(self.conversations(cx))
-                    .child(self.reading_pane(cx)),
-            )
+            .when(self.model.mail.is_some(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.sidebar(cx))
+                        .child(self.conversations(cx))
+                        .child(self.reading_pane(cx)),
+                )
+            })
+            .when(self.model.mail.is_none(), |d| {
+                let state = self.model.state.unwrap_or(State::SignedOut);
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .flex_1()
+                        .px_6()
+                        .gap_5()
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Microsoft account"),
+                        )
+                        .child(live::description(state))
+                        .when(state != State::AwaitingInteraction, |d| {
+                            d.child(
+                                line()
+                                    .id("connect")
+                                    .cursor_pointer()
+                                    .bg(rgb(BLUE))
+                                    .text_color(rgb(WHITE))
+                                    .rounded_md()
+                                    .px_4()
+                                    .py_2()
+                                    .child("Sign in")
+                                    .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
+                            )
+                        }),
+                )
+            })
             .child(
                 line()
                     .h_9()
@@ -428,9 +614,31 @@ impl Render for Reader {
                     .text_sm()
                     .text_color(rgb(MUTED))
                     .bg(rgb(SIDEBAR))
-                    .child(div().flex_1().child("Offline demo"))
-                    .child("← →  Folders")
-                    .child("↑ ↓  Conversations"),
+                    .child(div().flex_1().truncate().child(match self.model.state {
+                        None => "Offline demo".to_string(),
+                        Some(State::Connected) => format!(
+                            "{} · {} · UTC",
+                            live::description(State::Connected),
+                            self.model.address
+                        ),
+                        Some(_) => "Read only".to_string(),
+                    }))
+                    .when(self.model.mail.is_some(), |d| {
+                        d.child("← →  Folders").child("↑ ↓  Conversations")
+                    })
+                    .when(
+                        self.model.state.is_some_and(|s| s != State::SignedOut),
+                        |d| {
+                            d.child(
+                                line()
+                                    .id("sign-out")
+                                    .cursor_pointer()
+                                    .text_color(rgb(BLUE))
+                                    .child("Sign out locally")
+                                    .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
+                            )
+                        },
+                    ),
             )
     }
 }
@@ -510,13 +718,13 @@ fn folder_name(folder: &Folder) -> String {
 }
 
 fn time_label(row: &Conversation) -> String {
-    // All fixture times are on one synthetic day in UTC.
+    // Times are UTC. Historical messages can predate the Unix epoch.
     let seconds = row
         .received_at
         .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    format!("{:02}:{:02}", seconds / 3600 % 24, seconds / 60 % 60)
+        .map(|t| t.as_secs() % 86400)
+        .unwrap_or_else(|e| (86400 - e.duration().as_secs() % 86400) % 86400);
+    format!("{:02}:{:02}", seconds / 3600, seconds / 60 % 60)
 }
 
 fn line() -> Div {
