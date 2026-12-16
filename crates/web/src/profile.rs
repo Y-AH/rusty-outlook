@@ -47,12 +47,17 @@ impl Profile {
         Ok(Self { _lock: lock, path })
     }
 
-    pub fn remove(self) -> Result<()> {
+    pub fn ensure_idle(&self) -> Result<()> {
         // Chromium uses a symlink here. exists() would follow its non-file target.
         match self.path.join("SingletonLock").symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             _ => return Err(Error::Profile),
         }
+        Ok(())
+    }
+
+    pub fn remove(self) -> Result<()> {
+        self.ensure_idle()?;
         fs::remove_dir_all(self.path).map_err(|_| Error::Profile)
     }
 }
@@ -88,6 +93,7 @@ mod tests {
         assert!(marker.exists());
         let lock = resumed.path.join("SingletonLock");
         symlink("host-123", &lock).unwrap();
+        assert!(resumed.ensure_idle().is_err());
         assert!(resumed.remove().is_err());
         fs::remove_file(lock).unwrap();
         Profile::at(&root).unwrap().remove().unwrap();

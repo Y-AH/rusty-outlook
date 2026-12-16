@@ -25,6 +25,7 @@ pub(super) struct Pipe {
 
 impl Pipe {
     pub fn launch(profile: Profile, cancelled: Arc<AtomicBool>, headless: bool) -> Result<Self> {
+        profile.ensure_idle()?;
         let binary = [
             "/usr/bin/google-chrome",
             "/usr/bin/chromium",

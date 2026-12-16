@@ -2,7 +2,7 @@ use super::*;
 use outlook_core::ReadingText;
 use serde_json::json;
 
-fn startup() -> Value {
+pub(super) fn startup() -> Value {
     json!({
         "owaUserConfig":{"SessionSettings":{
             "IsExplicitLogon":false,"IsShadowMailbox":false,
@@ -26,7 +26,7 @@ fn single(mut message: Value) -> Value {
     json!({"Body":{"ResponseMessages":{"Items":[message]}}})
 }
 
-fn page() -> Value {
+pub(super) fn page() -> Value {
     json!({"Body":{"ResponseClass":"Success","ResponseCode":"NoError",
     "FolderId":{"Id":"In"},"TotalConversationsInView":3,"IndexedOffset":2,
     "Conversations":[
@@ -37,7 +37,7 @@ fn page() -> Value {
     ]}})
 }
 
-fn thread() -> Value {
+pub(super) fn thread() -> Value {
     single(
         json!({"Conversation":{"ConversationId":{"Id":"Ab"},"TotalConversationNodesCount":3,
         "ConversationNodes":[{"Items":[
@@ -169,4 +169,40 @@ fn opaque_values_cannot_select_an_action_or_destination() {
         Read::Startup.request()["path"],
         "/owa/startupdata.ashx?app=Mail"
     );
+}
+
+#[test]
+fn empty_folder_and_last_page_end_paging() {
+    let mut response = page();
+    let folder = "In".parse().unwrap();
+    response["Body"]["TotalConversationsInView"] = json!(2);
+    assert!(wire::page(&response, &folder).unwrap().next.is_none());
+    response["Body"]["TotalConversationsInView"] = json!(0);
+    response["Body"]["Conversations"] = Value::Null;
+    response["Body"]["IndexedOffset"] = Value::Null;
+    let empty = wire::page(&response, &folder).unwrap();
+    assert!(empty.rows.is_empty());
+    assert!(empty.next.is_none());
+}
+
+#[test]
+fn reject_an_identity_change_while_opening_a_thread() {
+    let mut changed = startup();
+    changed["owaUserConfig"]["SessionSettings"]["MailboxGuid"] =
+        json!("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee");
+    let fake = Fake(
+        vec![
+            ("StartupData", startup()),
+            ("FindConversation", page()),
+            ("StartupData", startup()),
+            ("GetConversationItems", thread()),
+            ("StartupData", changed),
+        ]
+        .into_iter(),
+    );
+    let (mut service, _) = Service::connect(fake).unwrap();
+    assert!(matches!(
+        service.thread(&"Ab".parse().unwrap()),
+        Err(Error::Identity)
+    ));
 }

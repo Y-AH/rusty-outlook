@@ -24,6 +24,14 @@ const BOOT_POLICY: &str = concat!(
 );
 const LANDING: &str = "<!doctype html><meta charset=utf-8><title>Rusty Outlook</title><p>Rusty Outlook is checking this session. Keep this window open while using the native reader.</p>";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Navigation {
+    Resume,
+    Interactive,
+    #[cfg(test)]
+    Synthetic,
+}
+
 pub(super) struct Browser {
     pipe: Pipe,
     session: String,
@@ -63,15 +71,15 @@ impl Browser {
     pub fn open(cancelled: Arc<AtomicBool>) -> Result<Self> {
         let pipe = Pipe::launch(Profile::open()?, cancelled, false)?;
         let mut browser = Self::attach(pipe)?;
-        browser.sign_in(false, false)?;
+        browser.sign_in(Navigation::Resume)?;
         Ok(browser)
     }
 
     fn attach(mut pipe: Pipe) -> Result<Self> {
         let deadline = Instant::now() + Duration::from_secs(10);
         let target = loop {
-            let mut result = pipe.call(None, "Target.getTargets", json!({}))?;
-            if let Some(info) = result["targetInfos"].as_array_mut().and_then(|infos| {
+            let result = pipe.call(None, "Target.getTargets", json!({}))?;
+            if let Some(info) = result["targetInfos"].as_array().and_then(|infos| {
                 infos
                     .iter()
                     .find(|t| t["type"] == "page" && t["url"] == "about:blank")
@@ -100,7 +108,13 @@ impl Browser {
         self.pipe.call(Some(&self.session), method, params)
     }
 
-    fn sign_in(&mut self, synthetic: bool, mut interactive: bool) -> Result<()> {
+    fn sign_in(&mut self, mode: Navigation) -> Result<()> {
+        let mut interactive = mode == Navigation::Interactive;
+        let synthetic = match mode {
+            Navigation::Resume | Navigation::Interactive => false,
+            #[cfg(test)]
+            Navigation::Synthetic => true,
+        };
         self.call("Page.enable", json!({}))?;
         self.call("Network.setBypassServiceWorker", json!({"bypass":true}))?;
         self.call("Network.setCacheDisabled", json!({"cacheDisabled":true}))?;
@@ -196,14 +210,16 @@ impl Browser {
                         continue;
                     }
                     parked = Some(field(p, "frameId")?);
-                    self.pipe.send(Some(&self.session),"Fetch.fulfillRequest",json!({
+                    let document = json!({
                         "requestId":request,"responseCode":200,
                         "responseHeaders":[
                             {"name":"Content-Type","value":"text/html; charset=utf-8"},
                             {"name":"Cache-Control","value":"no-store"},
                             {"name":"Content-Security-Policy","value":"default-src 'none'; connect-src 'self'; base-uri 'none'; form-action 'none'"}
                         ],"body":BASE64_STANDARD.encode(LANDING)
-                    }))?;
+                    });
+                    self.pipe
+                        .send(Some(&self.session), "Fetch.fulfillRequest", document)?;
                 }
                 Some("Page.frameNavigated") if p["frame"]["parentId"].is_null() => {
                     let frame = &p["frame"];
@@ -231,7 +247,9 @@ impl Browser {
             }
         };
         // A reload must never substitute the full mail UI for this document.
-        self.call("Fetch.enable",json!({"patterns":[{"urlPattern":"*","resourceType":"Document","requestStage":"Request"}]}))?;
+        let documents =
+            json!({"urlPattern":"*","resourceType":"Document","requestStage":"Request"});
+        self.call("Fetch.enable", json!({"patterns":[documents]}))?;
         let world = self.call(
             "Page.createIsolatedWorld",
             json!({"frameId":frame,"worldName":"rusty-outlook"}),
@@ -257,7 +275,7 @@ impl Transport for Browser {
     fn startup(&mut self) -> Result<Value> {
         match self.read(Read::Startup) {
             Err(Error::Expired) => {
-                self.sign_in(false, true)?;
+                self.sign_in(Navigation::Interactive)?;
                 self.read(Read::Startup)
             }
             result => result,
@@ -293,6 +311,7 @@ mod tests {
     fn exact_landing_only() {
         assert!(landing(START));
         assert!(landing("https://outlook.office.com/mail/"));
+        assert!(landing("https://outlook.cloud.microsoft/mail/"));
         for url in [
             "http://outlook.office.com/mail/",
             "https://outlook.office.com.evil.invalid/mail/",
@@ -326,33 +345,48 @@ mod tests {
             let profile = Profile::at(&root).unwrap();
             let pipe = Pipe::launch(profile, Arc::new(AtomicBool::new(false)), true).unwrap();
             let mut browser = Browser::attach(pipe).unwrap();
-            browser.sign_in(true, false).unwrap();
+            browser.sign_in(Navigation::Synthetic).unwrap();
             browser.alive().unwrap();
             // Replace fetch only in this disposable isolated world. No requests
             // are sent to Outlook even while exercising the production script.
             browser
                 .call("Network.setBlockedURLs", json!({"urls":["*"]}))
                 .unwrap();
-            browser
-                .call(
-                    "Runtime.evaluate",
-                    json!({
-                        "contextId":browser.context,
-                        "expression":r#"globalThis.fetch = async (path, options) => {
-                    if (options.redirect !== 'manual' || options.mode !== 'same-origin'
-                        || options.credentials !== 'same-origin' || options.method !== 'POST'
-                        || path !== '/owa/startupdata.ashx?app=Mail') throw Error();
-                    return new Response(JSON.stringify({privateField: 1,
-                        owaUserConfig: {SessionSettings:{MailboxGuid:"synthetic",extra:2}}}));
+            use crate::tests::{page, startup, thread};
+            let mut settings = startup();
+            settings["owaUserConfig"]["unrelated"] = json!("omit");
+            let replies = json!([
+                ["StartupData", settings],
+                ["StartupData", settings],
+                ["FindConversation", page()],
+                ["StartupData", settings],
+                ["GetConversationItems", thread()],
+                ["StartupData", settings],
+            ]);
+            browser.call("Runtime.callFunctionOn",json!({
+                "executionContextId":browser.context,
+                "arguments":[{"value":replies}],
+                "functionDeclaration":r#"function (replies) {
+                    globalThis.fetch = async (path, options) => {
+                        const [action, data] = replies.shift();
+                        const expected = action === "StartupData"
+                            ? "/owa/startupdata.ashx?app=Mail"
+                            : "/owa/service.svc?action=" + action + "&app=Mail";
+                        if (options.redirect !== 'manual' || options.mode !== 'same-origin'
+                            || options.credentials !== 'same-origin' || options.method !== 'POST'
+                            || options.headers.Action !== action || path !== expected) throw Error();
+                        return new Response(JSON.stringify(data));
+                    };
                 }"#
-                    }),
-                )
-                .unwrap();
+            })).unwrap();
             let data = browser.read(Read::Startup).unwrap();
-            assert_eq!(
-                data,
-                json!({"owaUserConfig":{"SessionSettings":{"MailboxGuid":"synthetic"}}})
-            );
+            assert!(data["owaUserConfig"]["unrelated"].is_null());
+            let (mut service, inbox) = crate::Service::connect(browser).unwrap();
+            let folder = inbox.mail.active_folder().unwrap();
+            assert_eq!(folder.rows().len(), 2);
+            let messages = service.thread(&folder.rows()[0].id).unwrap();
+            assert_eq!(messages.items.len(), 2);
+            assert!(folder.rows()[0].unread.is_unread_in_folder());
         }
         Profile::at(&root).unwrap().remove().unwrap();
     }
