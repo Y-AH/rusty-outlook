@@ -3,7 +3,7 @@ use std::time::SystemTime;
 
 use crate::{AccountId, Change, ConversationId, FolderId, MailboxId, Thread, UnreadCounts};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FolderUpdate {
     pub id: FolderId,
     pub name: Option<String>,
@@ -13,7 +13,7 @@ pub struct FolderUpdate {
 
 /// A complete row in one folder's server order. A thread can have different
 /// summaries in two folders.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conversation {
     pub id: ConversationId,
     pub subject: String,
@@ -56,7 +56,7 @@ pub enum PageOutcome {
     Stalled,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Folder {
     pub id: FolderId,
     pub name: Option<String>,
@@ -64,9 +64,40 @@ pub struct Folder {
     pub unread: Option<u32>,
     rows: Vec<Conversation>,
     indices: HashMap<ConversationId, usize>,
-    next: Option<Position>,
-    last_offset: Option<u32>,
-    visited_keys: HashSet<String>,
+    checkpoint: Checkpoint,
+}
+
+/// Scoped to one ordered folder view. Keep the traversal history across restart.
+#[derive(Debug, Clone)]
+pub struct Checkpoint {
+    pub next: Option<Position>,
+    pub last_offset: Option<u32>,
+    pub visited_keys: HashSet<String>,
+}
+
+impl Default for Checkpoint {
+    fn default() -> Self {
+        Self {
+            next: Some(Position::Offset(0)),
+            last_offset: None,
+            visited_keys: HashSet::new(),
+        }
+    }
+}
+
+impl Checkpoint {
+    pub fn valid(&self) -> bool {
+        !self.visited_keys.iter().any(|key| key.trim().is_empty())
+            && match &self.next {
+                Some(Position::Offset(offset)) => {
+                    self.last_offset.is_none_or(|last| *offset > last)
+                }
+                Some(Position::InstanceKey(key)) => {
+                    !key.trim().is_empty() && !self.visited_keys.contains(key)
+                }
+                None => true,
+            }
+    }
 }
 
 impl Folder {
@@ -85,6 +116,12 @@ impl Folder {
         }
     }
 
+    pub fn checkpoint(&self) -> &Checkpoint {
+        &self.checkpoint
+    }
+}
+
+impl Checkpoint {
     fn advance(&mut self, current: &Position, next: Option<Position>) -> PageOutcome {
         match current {
             Position::Offset(offset) => self.last_offset = Some(*offset),
@@ -92,16 +129,11 @@ impl Folder {
                 self.visited_keys.insert(key.clone());
             }
         }
-        let stalled = match &next {
-            Some(Position::Offset(offset)) => self.last_offset.is_some_and(|last| *offset <= last),
-            Some(Position::InstanceKey(key)) => self.visited_keys.contains(key),
-            None => false,
-        };
-        if stalled {
+        self.next = next;
+        if !self.valid() {
             self.next = None;
             PageOutcome::Stalled
         } else {
-            self.next = next;
             PageOutcome::Applied
         }
     }
@@ -109,7 +141,9 @@ impl Folder {
 
 /// In-memory state for one account's mailbox. Each folder has one unfiltered
 /// list in provider order. Selection never changes the unread counts.
+#[derive(Clone)]
 pub struct Mailbox {
+    pub synced_at: Option<SystemTime>,
     account: AccountId,
     id: MailboxId,
     folders: Vec<Folder>,
@@ -121,6 +155,7 @@ pub struct Mailbox {
 impl Mailbox {
     pub fn new(account: AccountId, id: MailboxId) -> Self {
         Self {
+            synced_at: None,
             account,
             id,
             folders: Vec::new(),
@@ -128,6 +163,54 @@ impl Mailbox {
             generation: 0,
             threads: HashMap::new(),
         }
+    }
+
+    pub fn account(&self) -> &AccountId {
+        &self.account
+    }
+    pub fn id(&self) -> &MailboxId {
+        &self.id
+    }
+    pub fn threads(&self) -> impl Iterator<Item = (&ConversationId, &Thread)> {
+        self.threads.iter()
+    }
+
+    /// Restore a committed view without replaying pages. Invalid checkpoints
+    /// keep their rows and require a replacement first page.
+    pub fn restore_view(
+        &mut self,
+        id: &FolderId,
+        rows: Vec<Conversation>,
+        checkpoint: Checkpoint,
+    ) -> bool {
+        let Some(folder) = self.folders.iter_mut().find(|f| &f.id == id) else {
+            return false;
+        };
+        folder.rows.clear();
+        folder.indices.clear();
+        folder.append(rows);
+        let valid = checkpoint.valid();
+        folder.checkpoint = if valid {
+            checkpoint
+        } else {
+            Checkpoint::default()
+        };
+        self.generation += 1;
+        valid
+    }
+
+    /// Call only when a replacement page is ready. This invalidates outstanding continuations.
+    pub fn replace_page(&mut self, rows: Vec<Conversation>, next: Option<Position>) -> PageOutcome {
+        let Some(index) = self.active else {
+            return PageOutcome::Stale;
+        };
+        let folder = &mut self.folders[index];
+        self.generation += 1;
+        folder.rows.clear();
+        folder.indices.clear();
+        folder.append(rows);
+        folder.checkpoint = Checkpoint::default();
+        folder.checkpoint.advance(&Position::Offset(0), next)
     }
 
     pub fn folders(&self) -> &[Folder] {
@@ -152,9 +235,7 @@ impl Mailbox {
                 unread: None,
                 rows: Vec::new(),
                 indices: HashMap::new(),
-                next: Some(Position::Offset(0)),
-                last_offset: None,
-                visited_keys: HashSet::new(),
+                checkpoint: Checkpoint::default(),
             }),
         };
         if let Some(name) = update.name {
@@ -188,7 +269,7 @@ impl Mailbox {
             mailbox: self.id.clone(),
             folder: folder.id.clone(),
             generation: self.generation,
-            position: folder.next.clone()?,
+            position: folder.checkpoint.next.clone()?,
         })
     }
 
@@ -208,12 +289,12 @@ impl Mailbox {
             || request.mailbox != self.id
             || request.folder != folder.id
             || request.generation != self.generation
-            || folder.next.as_ref() != Some(&request.position)
+            || folder.checkpoint.next.as_ref() != Some(&request.position)
         {
             return PageOutcome::Stale;
         }
         folder.append(rows);
-        folder.advance(&request.position, next)
+        folder.checkpoint.advance(&request.position, next)
     }
 
     pub fn thread(&self, id: &ConversationId) -> Option<&Thread> {

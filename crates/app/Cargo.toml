@@ -8,6 +8,7 @@ publish.workspace = true
 desktop = ["dep:outlook-web", "dep:async-channel", "dep:gpui", "dep:gpui_platform"]
 
 [dependencies]
+outlook-store.workspace = true
 outlook-web = { workspace = true, optional = true }
 async-channel = { version = "2", optional = true }
 outlook-core.workspace = true

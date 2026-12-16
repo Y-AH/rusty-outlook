@@ -6,12 +6,12 @@ mod thread;
 
 pub use id::{AccountId, ConversationId, FolderId, ItemId, MailboxId};
 pub use mailbox::{
-    Conversation, Folder, FolderUpdate, Mailbox, PageOutcome, PageRequest, Position,
+    Checkpoint, Conversation, Folder, FolderUpdate, Mailbox, PageOutcome, PageRequest, Position,
 };
 pub use thread::{Body, Item, ItemUpdate, ReadingText, Thread};
 
 /// An omitted field in a partial response leaves earlier data intact.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub enum Change<T> {
     #[default]
     Omitted,

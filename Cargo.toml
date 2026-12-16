@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/app", "crates/core", "crates/web"]
+members = ["crates/app", "crates/core", "crates/web", "crates/store"]
 resolver = "3"
 
 [workspace.package]
@@ -8,5 +8,6 @@ version = "0.1.0"
 publish = false
 
 [workspace.dependencies]
+outlook-store = { path = "crates/store" }
 outlook-web = { path = "crates/web" }
 outlook-core = { path = "crates/core" }

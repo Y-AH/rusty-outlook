@@ -1,5 +1,5 @@
 ---
-status: Proposed
+status: Accepted for synthetic mail
 date: 2026-12-16
 ---
 
@@ -31,7 +31,24 @@ Preserve the last readable data until the replacement is complete.
 ## Consequences
 
 The design needs explicit handling of missing fields, removals, stale results,
-migrations, retention and sign-out. Validate the
-[mailbox examples](../contracts/mailbox.md) with synthetic fixtures and a
-restart test before accepting this proposal. Persistent storage of real mail
+migrations, retention and sign-out. The [store tests](../../crates/store/src/tests.rs) exercise these boundaries. Persistent storage of real mail
 depends on the [privacy decisions](../open-questions.md).
+
+## Synthetic implementation
+
+Use the dedicated outlook-store crate. Migrate from v1 (scoped folders,
+summaries, items and bodies) to v2 (thread state and failed item IDs) in a
+transaction. Refuse unknown newer versions. Save the complete small synthetic
+view after merging in memory. Replace that scope under one immediate SQLite
+transaction in WAL mode. Read it back in one consistent transaction.
+A scope includes case-sensitive demo account and mailbox IDs, filter and
+delivery order. Insertion order preserves provider order. Corrupt or cyclic
+continuations retain the visible rows but invalidate freshness and restart
+from the beginning. A failed commit rolls back the whole replacement.
+
+This trades write amplification for simple recovery in the fixture-sized
+demo. Revisit per-row updates, concurrent writers, protected storage,
+retention and erasure before considering a real cache. The store admits
+only enumerated synthetic identities. Live code never opens it. Forgetting
+a demo removes its logical records across views and does not promise secure
+erasure of SQLite pages. Browser sign-out has a separate owner.

@@ -1,6 +1,6 @@
 use crate::{Change, FolderId, ItemId};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Body {
     Text(String),
     Html(String),
@@ -8,7 +8,7 @@ pub enum Body {
 
 /// Only inert text crosses the reading-pane boundary. No URL or markup
 /// here is a request to load an image, follow a link or fetch a preview.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadingText<'a> {
     Unique(&'a str),
     Normalized(&'a str),
@@ -16,7 +16,7 @@ pub enum ReadingText<'a> {
     Unavailable,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ItemUpdate {
     pub id: ItemId,
     pub folder: Option<FolderId>,
@@ -26,7 +26,7 @@ pub struct ItemUpdate {
     pub normalized_body: Change<Body>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub id: ItemId,
     pub folder: Option<FolderId>,
@@ -37,6 +37,12 @@ pub struct Item {
 }
 
 impl Item {
+    pub fn unique_body(&self) -> Option<&Body> {
+        self.unique_body.as_ref()
+    }
+    pub fn normalized_body(&self) -> Option<&Body> {
+        self.normalized_body.as_ref()
+    }
     pub fn reading_text(&self) -> ReadingText<'_> {
         match (&self.unique_body, &self.normalized_body, &self.preview) {
             (Some(Body::Text(text)), _, _) => ReadingText::Unique(text),
@@ -47,8 +53,11 @@ impl Item {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Thread {
+    pub sync_state: Option<String>,
+    pub unsupported: usize,
+    pub truncated: bool,
     items: Vec<Item>,
     failed: Vec<ItemId>,
 }

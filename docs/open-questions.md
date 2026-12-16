@@ -43,5 +43,5 @@ linking its test, observation or accepted ADR and updating the [tracker](tracker
 - The first delivery targets one primary mailbox and read-only mail on Linux.
 - Sign-in must work without a new Entra application registration. See
   [ADR 0001](adr/0001-native-client-and-browser-session.md).
-- SQLite and the sync model remain proposed in
+- Synthetic SQLite snapshots are accepted in
   [ADR 0002](adr/0002-mailbox-cache-and-sync.md).
