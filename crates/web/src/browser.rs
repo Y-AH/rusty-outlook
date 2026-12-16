@@ -404,6 +404,7 @@ mod tests {
                 ["FindConversation", page()],
                 ["StartupData", settings],
                 ["GetConversationItems", thread()],
+                ["GetItem", crate::tests::items()],
                 ["StartupData", settings],
             ]);
             browser.call("Runtime.callFunctionOn",json!({
@@ -427,8 +428,8 @@ mod tests {
             let (mut service, inbox) = crate::Service::connect(browser).unwrap();
             let folder = inbox.mail.active_folder().unwrap();
             assert_eq!(folder.rows().len(), 2);
-            let messages = service.thread(&folder.rows()[0].id).unwrap();
-            assert_eq!(messages.items.len(), 2);
+            let messages = service.thread(&folder.rows()[0].id, None, &[]).unwrap();
+            assert_eq!(messages.items.len(), 3);
             assert!(folder.rows()[0].unread.is_unread_in_folder());
         }
         Profile::at(&root).unwrap().remove().unwrap();

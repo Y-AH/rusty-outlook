@@ -7,8 +7,8 @@ mod profile;
 mod wire;
 
 use outlook_core::{
-    AccountId, Conversation, ConversationId, FolderId, FolderUpdate, ItemUpdate, Mailbox,
-    MailboxId, Position,
+    AccountId, Change, Conversation, ConversationId, FolderId, FolderUpdate, ItemId, ItemUpdate,
+    Mailbox, MailboxId, Position,
 };
 
 /// Only fixed diagnostics cross the service boundary. Browser errors can
@@ -20,6 +20,7 @@ pub enum Error {
     AccessDenied,
     Identity,
     Protocol,
+    Checkpoint,
     Http(u16),
     Browser,
     Profile,
@@ -58,7 +59,10 @@ pub struct Page {
     pub next: Option<Position>,
 }
 
+#[derive(Default)]
 pub struct Messages {
+    pub failed: Vec<ItemId>,
+    pub sync_state: Option<String>,
     pub items: Vec<ItemUpdate>,
     pub unsupported: usize,
     pub truncated: bool,
@@ -100,7 +104,7 @@ impl<T: Transport> Service<T> {
             identity,
         };
         let request = mail.next_page().ok_or(Error::Protocol)?;
-        let page = service.page(&inbox, 0)?;
+        let page = service.page(&inbox, &Position::Offset(0))?;
         mail.merge_page(&request, page.rows, page.next);
         Ok((service, Inbox { address, mail }))
     }
@@ -115,16 +119,64 @@ impl<T: Transport> Service<T> {
         Ok(())
     }
 
-    fn page(&mut self, folder: &FolderId, offset: u32) -> Result<Page> {
-        let data = self.transport.read(Read::Page(folder, offset))?;
+    fn page(&mut self, folder: &FolderId, position: &Position) -> Result<Page> {
+        let data = self.transport.read(Read::Page(folder, position))?;
         let page = wire::page(&data, folder)?;
         self.verify()?;
         Ok(page)
     }
 
-    fn thread(&mut self, id: &ConversationId) -> Result<Messages> {
-        let data = self.transport.read(Read::Thread(id))?;
-        let messages = wire::thread(&data, id)?;
+    fn folders(&mut self) -> Result<Vec<FolderUpdate>> {
+        let mut startup = wire::startup(&self.transport.read(Read::Startup)?)?;
+        if startup.identity != self.identity {
+            return Err(Error::Identity);
+        }
+        if let Change::Set(parent) = &startup.folders[0].parent {
+            let data = self
+                .transport
+                .read(Read::Counts(parent, startup.folders.len().min(500)))?;
+            let counts = wire::counts(&data, parent)?;
+            for update in counts {
+                if let Some(folder) = startup.folders.iter_mut().find(|f| f.id == update.id) {
+                    folder.unread = update.unread;
+                }
+            }
+            self.verify()?;
+        }
+        Ok(startup.folders)
+    }
+
+    fn thread(
+        &mut self,
+        id: &ConversationId,
+        state: Option<&str>,
+        cached: &[ItemId],
+    ) -> Result<Messages> {
+        let data = self.transport.read(Read::Thread(id, state))?;
+        let mut messages = match wire::thread(&data, id) {
+            Err(Error::Checkpoint) if state.is_some() => {
+                let data = self.transport.read(Read::Thread(id, None))?;
+                wire::thread(&data, id)?
+            }
+            result => result?,
+        };
+        let mut missing = Vec::new();
+        for item in &messages.items {
+            if matches!(item.unique_body, Change::Omitted)
+                && matches!(item.normalized_body, Change::Omitted)
+                && !cached.contains(&item.id)
+                && !missing.contains(&item.id)
+            {
+                missing.push(item.id.clone());
+            }
+        }
+        if missing.len() > 100 {
+            messages.truncated = true;
+        }
+        for ids in missing.chunks(10).take(10) {
+            let data = self.transport.read(Read::Items(ids))?;
+            wire::batch(&data, id, ids, &mut messages)?;
+        }
         self.verify()?;
         Ok(messages)
     }
@@ -144,12 +196,21 @@ impl Session {
         Ok((Self(service), inbox))
     }
 
-    pub fn page(&mut self, folder: &FolderId, offset: u32) -> Result<Page> {
-        self.0.page(folder, offset)
+    pub fn page(&mut self, folder: &FolderId, position: &Position) -> Result<Page> {
+        self.0.page(folder, position)
     }
 
-    pub fn thread(&mut self, id: &ConversationId) -> Result<Messages> {
-        self.0.thread(id)
+    pub fn folders(&mut self) -> Result<Vec<FolderUpdate>> {
+        self.0.folders()
+    }
+
+    pub fn thread(
+        &mut self,
+        id: &ConversationId,
+        state: Option<&str>,
+        cached: &[ItemId],
+    ) -> Result<Messages> {
+        self.0.thread(id, state, cached)
     }
 
     pub fn verify(&mut self) -> Result<()> {

@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use outlook_core::{ConversationId, Mailbox, PageRequest, Position};
+use outlook_core::{ConversationId, Mailbox, PageRequest};
 use outlook_web::{Error, Inbox, Messages, Page, Session, State};
 
 pub enum Request {
@@ -96,14 +96,11 @@ fn run(
         };
         let update = match request {
             Request::Page(request) => {
-                let Position::Offset(offset) = request.position() else {
-                    return Err(Error::Protocol);
-                };
-                let page = session.page(request.folder(), *offset)?;
+                let page = session.page(request.folder(), request.position())?;
                 Update::Page(request, page)
             }
             Request::Thread(id) => {
-                let messages = session.thread(&id)?;
+                let messages = session.thread(&id, None, &[])?;
                 Update::Thread(id, messages)
             }
         };
@@ -133,7 +130,7 @@ pub fn description(state: State) -> &'static str {
             Error::Identity => {
                 "The primary account or mailbox could not be verified. No mail is displayed."
             }
-            Error::Protocol | Error::Http(_) => {
+            Error::Checkpoint | Error::Protocol | Error::Http(_) => {
                 "Outlook returned an unsupported response. Mailbox access stopped."
             }
             Error::Browser => {
@@ -207,8 +204,13 @@ impl Model {
                     if !note.is_empty() {
                         self.notes.insert(id.clone(), note.join(" · "));
                     }
-                    mail.thread_mut(id)
-                        .merge(messages.items.into_iter().map(Ok));
+                    mail.thread_mut(id).merge(
+                        messages
+                            .items
+                            .into_iter()
+                            .map(Ok)
+                            .chain(messages.failed.into_iter().map(Err)),
+                    );
                 }
             }
         }
@@ -309,6 +311,7 @@ mod tests {
                     items: vec![],
                     unsupported: 1,
                     truncated: true,
+                    ..Default::default()
                 },
             ),
         );

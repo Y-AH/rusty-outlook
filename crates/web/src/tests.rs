@@ -50,6 +50,12 @@ pub(super) fn thread() -> Value {
     )
 }
 
+pub(super) fn items() -> Value {
+    single(
+        json!({"Items":[{"__type":"Message:#Exchange","ItemId":{"Id":"three"},"ConversationId":{"Id":"Ab"},"Preview":"Safe"}]}),
+    )
+}
+
 struct Fake(std::vec::IntoIter<(&'static str, Value)>);
 impl Transport for Fake {
     fn read(&mut self, read: Read<'_>) -> Result<Value> {
@@ -67,6 +73,7 @@ fn opening_mail_only_reads_and_preserves_folder_state() {
             ("FindConversation", page()),
             ("StartupData", startup()),
             ("GetConversationItems", thread()),
+            ("GetItem", items()),
             ("StartupData", startup()),
         ]
         .into_iter(),
@@ -79,7 +86,7 @@ fn opening_mail_only_reads_and_preserves_folder_state() {
     );
     assert_eq!(mail.next_page().unwrap().position(), &Position::Offset(2));
     let id = "Ab".parse().unwrap();
-    let messages = service.thread(&id).unwrap();
+    let messages = service.thread(&id, None, &[]).unwrap();
     assert_eq!(messages.unsupported, 1);
     assert!(messages.truncated);
     mail.thread_mut(id.clone())
@@ -149,7 +156,7 @@ fn mismatched_or_failed_responses_do_not_become_empty_mail() {
 #[test]
 fn opaque_values_cannot_select_an_action_or_destination() {
     let value = "x\",&action=CreateItem#https://track.invalid";
-    let thread = Read::Thread(&value.parse().unwrap()).request();
+    let thread = Read::Thread(&value.parse().unwrap(), None).request();
     assert_eq!(
         thread["path"],
         "/owa/service.svc?action=GetConversationItems&app=Mail"
@@ -159,7 +166,7 @@ fn opaque_values_cannot_select_an_action_or_destination() {
         value
     );
     assert_eq!(thread["body"]["Body"]["Action"], "ReturnRootNode");
-    let page = Read::Page(&value.parse().unwrap(), 50).request();
+    let page = Read::Page(&value.parse().unwrap(), &Position::Offset(50)).request();
     assert_eq!(
         page["path"],
         "/owa/service.svc?action=FindConversation&app=Mail"
@@ -196,13 +203,133 @@ fn reject_an_identity_change_while_opening_a_thread() {
             ("FindConversation", page()),
             ("StartupData", startup()),
             ("GetConversationItems", thread()),
+            ("GetItem", items()),
             ("StartupData", changed),
         ]
         .into_iter(),
     );
     let (mut service, _) = Service::connect(fake).unwrap();
     assert!(matches!(
-        service.thread(&"Ab".parse().unwrap()),
+        service.thread(&"Ab".parse().unwrap(), None, &[]),
         Err(Error::Identity)
     ));
+}
+
+#[test]
+fn inclusive_condition_uses_last_key_as_data() {
+    let mut data = page();
+    data["Body"]["Conversations"][1]["InstanceKey"] = json!("aB+/=");
+    let folder = "In".parse().unwrap();
+    let next = wire::page(&data, &folder).unwrap().next.unwrap();
+    let request = Read::Page(&folder, &next).request();
+    let paging = &request["body"]["Body"]["Paging"];
+    assert_eq!(paging["__type"], "SeekToConditionPageView:#Exchange");
+    assert_eq!(
+        paging["Condition"]["Item"]["FieldURIOrConstant"]["Item"]["Value"],
+        "aB+/="
+    );
+    data["Body"]["Conversations"] = json!([]);
+    assert!(wire::page(&data, &folder).is_err());
+}
+
+#[test]
+fn refresh_combines_named_hierarchy_and_sparse_counts() {
+    let mut hierarchy = startup();
+    hierarchy["findFolders"]["Body"]["ResponseMessages"]["Items"][0]["RootFolder"]["Folders"][2]
+        ["ParentFolderId"] = json!({"Id":"root"});
+    let data = single(
+        json!({"RootFolder":{"ParentFolder":{"FolderId":{"Id":"root"}},
+        "Folders":[{"FolderId":{"Id":"In"},"UnreadCount":7}]}}),
+    );
+    let fake = Fake(
+        vec![
+            ("StartupData", hierarchy),
+            ("FindFolder", data),
+            ("StartupData", startup()),
+        ]
+        .into_iter(),
+    );
+    let mut service = Service {
+        identity: wire::identity(&startup()).unwrap(),
+        transport: fake,
+    };
+    let folders = service.folders().unwrap();
+    assert_eq!(folders[0].name.as_deref(), Some("Entrée"));
+    assert_eq!(folders[0].unread, Some(7));
+    assert!(matches!(&folders[0].parent,Change::Set(id) if id.as_str()=="root"));
+    assert_eq!(folders[1].unread, None);
+}
+
+#[test]
+fn item_statuses_are_correlated_by_case_sensitive_id() {
+    let mut data = items();
+    let responses = data["Body"]["ResponseMessages"]["Items"]
+        .as_array_mut()
+        .unwrap();
+    responses[0]["Items"][0]["NormalizedBody"] = json!({"BodyType":"Text","Value":"response"});
+    responses.push(json!({"ResponseClass":"Error","ResponseCode":"ErrorItemNotFound"}));
+    let id = "Ab".parse().unwrap();
+    let ids = ["Three".parse().unwrap(), "three".parse().unwrap()];
+    let mut result = Messages::default();
+    wire::batch(&data, &id, &ids, &mut result).unwrap();
+    assert_eq!(result.failed, &ids[..1]);
+    assert!(
+        matches!(&result.items[0].normalized_body,Change::Set(outlook_core::Body::Text(body)) if body=="response")
+    );
+    assert_eq!(
+        wire::batch(&data, &id, &ids[..1], &mut result),
+        Err(Error::Identity)
+    );
+    data["Body"]["ResponseMessages"]["Items"][1]["ResponseCode"] = json!("ErrorAccessDenied");
+    assert_eq!(
+        wire::batch(&data, &id, &ids, &mut result),
+        Err(Error::AccessDenied)
+    );
+}
+
+#[test]
+fn rejected_thread_state_retries_once_and_skips_cached_bodies() {
+    let mut data = thread();
+    data["Body"]["ResponseMessages"]["Items"][0]["Conversation"]["SyncState"] = json!("new");
+    let mut rejected = thread();
+    rejected["Body"]["ResponseMessages"]["Items"][0]["ResponseCode"] =
+        json!("ErrorInvalidSyncStateData");
+    let fake = Fake(
+        vec![
+            ("GetConversationItems", rejected),
+            ("GetConversationItems", data),
+            ("StartupData", startup()),
+        ]
+        .into_iter(),
+    );
+    let mut service = Service {
+        identity: wire::identity(&startup()).unwrap(),
+        transport: fake,
+    };
+    let id = "Ab".parse().unwrap();
+    let request = Read::Thread(&id, Some("old")).request();
+    assert_eq!(
+        request["body"]["Body"]["Conversations"][0]["SyncState"],
+        "old"
+    );
+    let messages = service
+        .thread(&id, Some("old"), &["three".parse().unwrap()])
+        .unwrap();
+    assert_eq!(messages.sync_state.as_deref(), Some("new"));
+    assert!(messages.failed.is_empty());
+}
+
+#[test]
+fn malformed_nodes_and_unknown_item_kinds_are_distinct() {
+    let id = "Ab".parse().unwrap();
+    for bad in [Value::Null, json!({"Items":{}}), json!({"Items":[{}]})] {
+        let mut data = thread();
+        data["Body"]["ResponseMessages"]["Items"][0]["Conversation"]["ConversationNodes"] =
+            json!([bad]);
+        assert!(matches!(wire::thread(&data, &id), Err(Error::Protocol)));
+    }
+    let mut data = thread();
+    data["Body"]["ResponseMessages"]["Items"][0]["Conversation"]["ConversationNodes"][0]["Items"]
+        [0]["__type"] = json!("FutureKind");
+    assert_eq!(wire::thread(&data, &id).unwrap().unsupported, 2);
 }

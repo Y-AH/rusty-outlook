@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use outlook_core::{
-    Body, Change, Conversation, ConversationId, FolderId, FolderUpdate, ItemUpdate, Position,
-    UnreadCounts,
+    Body, Change, Conversation, ConversationId, FolderId, FolderUpdate, ItemId, ItemUpdate,
+    Position, UnreadCounts,
 };
 use serde_json::{Value, json};
 
@@ -11,8 +11,10 @@ use super::{Error, Identity, Messages, Page, Result, Startup};
 // can supply an action name, URL, flags, headers, or an arbitrary request body.
 pub(super) enum Read<'a> {
     Startup,
-    Page(&'a FolderId, u32),
-    Thread(&'a ConversationId),
+    Counts(&'a FolderId, usize),
+    Page(&'a FolderId, &'a Position),
+    Thread(&'a ConversationId, Option<&'a str>),
+    Items(&'a [ItemId]),
 }
 
 impl Read<'_> {
@@ -29,7 +31,29 @@ impl Read<'_> {
                     }
                 });
             }
-            Self::Page(folder, offset) => (
+            Self::Counts(parent, limit) => (
+                "FindFolder",
+                "V2018_01_08",
+                json!({
+                    "__type":"FindFolderRequest:#Exchange",
+                    "FolderShape":{"__type":"FolderResponseShape:#Exchange","BaseShape":"IdOnly",
+                        "AdditionalProperties":[{"__type":"PropertyUri:#Exchange","FieldURI":"TotalCount"},
+                                                {"__type":"PropertyUri:#Exchange","FieldURI":"UnreadCount"}]},
+                    "Paging":{"__type":"IndexedPageView:#Exchange","BasePoint":"Beginning","Offset":0,"MaxEntriesReturned":limit},
+                    "ParentFolderIds":[{"__type":"FolderId:#Exchange","Id":parent.as_str()}],
+                    "ReturnParentFolder":true,"Traversal":"Deep"
+                }),
+            ),
+            Self::Items(ids) => (
+                "GetItem",
+                "V2017_08_18",
+                json!({
+                    "__type":"GetItemRequest:#Exchange","ShapeName":"ItemNormalizedBody",
+                    "ItemShape":item_shape(),
+                    "ItemIds":ids.iter().map(|id|json!({"__type":"ItemId:#Exchange","Id":id.as_str()})).collect::<Vec<_>>()
+                }),
+            ),
+            Self::Page(folder, position) => (
                 "FindConversation",
                 "V2018_01_08",
                 json!({
@@ -37,26 +61,27 @@ impl Read<'_> {
                         "BaseFolderId":{"__type":"FolderId:#Exchange","Id":folder.as_str()}},
                     "ConversationShape":{"__type":"ConversationResponseShape:#Exchange","BaseShape":"IdOnly"},
                     "ShapeName":"ReactConversationListView",
-                    "Paging":{"__type":"IndexedPageView:#Exchange","BasePoint":"Beginning",
-                        "Offset":offset,"MaxEntriesReturned":50},
+                    "Paging":paging(position),
                     "ViewFilter":"All","FocusedViewFilter":-1,"SortOrder":sort("Conversation")
                 }),
             ),
-            Self::Thread(id) => (
-                "GetConversationItems",
-                "V2017_08_18",
-                json!({
-                    "__type":"GetConversationItemsRequest:#Exchange",
-                    "Conversations":[{"__type":"ConversationRequestType:#Exchange",
-                        "ConversationId":{"__type":"ItemId:#Exchange","Id":id.as_str()}}],
-                    "ItemShape":{"__type":"ItemResponseShape:#Exchange","BaseShape":"IdOnly",
-                        "BodyType":"Text","UniqueBodyType":"Text","NormalizedBodyType":"Text",
-                        "BlockExternalImagesIfSenderUntrusted":true,"FilterHtmlContent":true,
-                        "MaximumBodySize":262144,"ExcludeBindForInlineAttachments":true},
-                    "ShapeName":"ItemPart","SortOrder":"DateOrderDescending",
-                    "MaxItemsToReturn":100,"Action":"ReturnRootNode"
-                }),
-            ),
+            Self::Thread(id, state) => {
+                let mut group = json!({"__type":"ConversationRequestType:#Exchange",
+                        "ConversationId":{"__type":"ItemId:#Exchange","Id":id.as_str()}});
+                if let Some(state) = state {
+                    group["SyncState"] = json!(state);
+                }
+                (
+                    "GetConversationItems",
+                    "V2017_08_18",
+                    json!({
+                        "__type":"GetConversationItemsRequest:#Exchange",
+                        "Conversations":[group],"ItemShape":item_shape(),
+                        "ShapeName":"ItemPart","SortOrder":"DateOrderDescending",
+                        "MaxItemsToReturn":100,"Action":"ReturnRootNode"
+                    }),
+                )
+            }
         };
         json!({
             "action":action,"path":format!("/owa/service.svc?action={action}&app=Mail"),
@@ -66,6 +91,31 @@ impl Read<'_> {
                         "TimeZoneDefinition":{"__type":"TimeZoneDefinitionType:#Exchange","Id":"UTC"}}},
                 "Body":body}
         })
+    }
+}
+
+fn item_shape() -> Value {
+    json!({"__type":"ItemResponseShape:#Exchange","BaseShape":"IdOnly",
+        "BodyType":"Text","UniqueBodyType":"Text","NormalizedBodyType":"Text",
+        "BlockContentFromUnknownSenders":true,
+        "BlockExternalImagesIfSenderUntrusted":true,"FilterHtmlContent":true,
+        "MaximumBodySize":262144,"ExcludeBindForInlineAttachments":true})
+}
+
+fn paging(position: &Position) -> Value {
+    match position {
+        Position::Offset(offset) => {
+            json!({"__type":"IndexedPageView:#Exchange","BasePoint":"Beginning",
+            "Offset":offset,"MaxEntriesReturned":50})
+        }
+        Position::InstanceKey(key) => {
+            json!({"__type":"SeekToConditionPageView:#Exchange","BasePoint":"Beginning",
+            "MaxEntriesReturned":50,"Condition":{"__type":"RestrictionType:#Exchange",
+            "Item":{"__type":"IsEqualTo:#Exchange",
+              "FieldURIOrConstant":{"__type":"FieldURIOrConstantType:#Exchange",
+                  "Item":{"__type":"Constant:#Exchange","Value":key}},
+              "Item":{"__type":"PropertyUri:#Exchange","FieldURI":"ConversationInstanceKey"}}}})
+        }
     }
 }
 
@@ -112,6 +162,7 @@ fn success(v: &Value) -> Result<&Value> {
             | "ErrorInvalidAuthorizationContext"
             | "ErrorExpiredCredentials",
         ) => Err(Error::Expired),
+        Some("ErrorInvalidSyncStateData") => Err(Error::Checkpoint),
         Some("ErrorServerBusy" | "ErrorTimeoutExpired") => Err(Error::Offline),
         _ => Err(Error::Protocol),
     }
@@ -166,6 +217,7 @@ pub(super) fn identity(data: &Value) -> Result<Identity> {
 pub(super) fn startup(data: &Value) -> Result<Startup> {
     let identity = identity(data)?;
     let root = &single(&data["findFolders"])?["RootFolder"];
+    let mut seen = std::collections::HashSet::new();
     let mut inbox = None;
     let mut folders = Vec::new();
     for f in array(&root["Folders"])? {
@@ -178,6 +230,9 @@ pub(super) fn startup(data: &Value) -> Result<Startup> {
             continue;
         }
         let folder: FolderId = id(&f["FolderId"])?;
+        if !seen.insert(folder.clone()) {
+            return Err(Error::Protocol);
+        }
         if is_inbox && inbox.replace(folder.clone()).is_some() {
             return Err(Error::Identity);
         }
@@ -203,6 +258,26 @@ pub(super) fn startup(data: &Value) -> Result<Startup> {
         folders,
         inbox,
     })
+}
+
+pub(super) fn counts(data: &Value, parent: &FolderId) -> Result<Vec<FolderUpdate>> {
+    let root = &single(data)?["RootFolder"];
+    if !root["ParentFolder"]["FolderId"].is_null()
+        && id::<FolderId>(&root["ParentFolder"]["FolderId"])? != *parent
+    {
+        return Err(Error::Identity);
+    }
+    array(&root["Folders"])?
+        .iter()
+        .map(|folder| {
+            Ok(FolderUpdate {
+                id: id(&folder["FolderId"])?,
+                name: None,
+                parent: Change::Omitted,
+                unread: Some(count(&folder["UnreadCount"])?),
+            })
+        })
+        .collect()
 }
 
 fn sender(v: &Value) -> Option<String> {
@@ -250,11 +325,26 @@ pub(super) fn page(data: &Value, folder: &FolderId) -> Result<Page> {
             .map(row)
             .collect::<Result<Vec<_>>>()?
     };
+    if rows.is_empty() && total > 0 {
+        return Err(Error::Protocol);
+    }
     let next = if rows.is_empty() {
         None
     } else {
         let offset = count(&body["IndexedOffset"])?;
-        (offset < total).then_some(Position::Offset(offset))
+        if rows.len() > total as usize {
+            return Err(Error::Protocol);
+        }
+        if offset >= total {
+            None
+        } else {
+            let key = &body["Conversations"][rows.len() - 1]["InstanceKey"];
+            Some(if key.is_null() {
+                Position::Offset(offset)
+            } else {
+                Position::InstanceKey(required(key)?.into())
+            })
+        }
     };
     Ok(Page { rows, next })
 }
@@ -273,41 +363,85 @@ pub(super) fn thread(data: &Value, requested: &ConversationId) -> Result<Message
     }
     let nodes = array(&conversation["ConversationNodes"])?;
     let mut messages = Messages {
-        items: Vec::new(),
-        unsupported: 0,
-        truncated: conversation["TotalConversationNodesCount"]
-            .as_u64()
-            .is_some_and(|n| n > nodes.len() as u64),
+        sync_state: conversation
+            .get("SyncState")
+            .filter(|v| !v.is_null())
+            .map(required)
+            .transpose()?
+            .map(String::from),
+        truncated: conversation
+            .get("TotalConversationNodesCount")
+            .map(count)
+            .transpose()?
+            .is_some_and(|n| n as usize > nodes.len()),
+        ..Messages::default()
     };
     for node in nodes {
+        if !node.is_object() {
+            return Err(Error::Protocol);
+        }
         if node["Items"].is_null() {
             continue;
         }
         for item in array(&node["Items"])? {
-            if item["__type"] != "Message:#Exchange" {
-                messages.unsupported += 1;
-                continue;
-            }
-            if !item["ConversationId"].is_null()
-                && id::<ConversationId>(&item["ConversationId"])? != *requested
-            {
-                return Err(Error::Identity);
-            }
-            messages.truncated |= item["UniqueBody"]["IsTruncated"] == true
-                || item["NormalizedBody"]["IsTruncated"] == true;
-            messages.items.push(ItemUpdate {
-                id: id(&item["ItemId"])?,
-                folder: if item["ParentFolderId"].is_null() {
-                    None
-                } else {
-                    Some(id(&item["ParentFolderId"])?)
-                },
-                sender: sender(&item["From"]).or_else(|| sender(&item["Sender"])),
-                preview: item["Preview"].as_str().map(String::from),
-                unique_body: text(&item["UniqueBody"]),
-                normalized_body: text(&item["NormalizedBody"]),
-            });
+            append_item(&mut messages, item, requested)?;
         }
     }
     Ok(messages)
+}
+
+fn append_item(messages: &mut Messages, item: &Value, requested: &ConversationId) -> Result<()> {
+    if !item["ConversationId"].is_null()
+        && id::<ConversationId>(&item["ConversationId"])? != *requested
+    {
+        return Err(Error::Identity);
+    }
+    if required(&item["__type"])? != "Message:#Exchange" {
+        messages.unsupported += 1;
+        return Ok(());
+    }
+    messages.truncated |=
+        item["UniqueBody"]["IsTruncated"] == true || item["NormalizedBody"]["IsTruncated"] == true;
+    messages.items.push(ItemUpdate {
+        id: id(&item["ItemId"])?,
+        folder: if item["ParentFolderId"].is_null() {
+            None
+        } else {
+            Some(id(&item["ParentFolderId"])?)
+        },
+        sender: sender(&item["From"]).or_else(|| sender(&item["Sender"])),
+        preview: item["Preview"].as_str().map(String::from),
+        unique_body: text(&item["UniqueBody"]),
+        normalized_body: text(&item["NormalizedBody"]),
+    });
+    Ok(())
+}
+
+/// Correlate by identifier, never by response order. Missing and failed
+/// results remain retryable. Identity and authorization errors fail closed.
+pub(super) fn batch(
+    data: &Value,
+    conversation: &ConversationId,
+    requested: &[ItemId],
+    messages: &mut Messages,
+) -> Result<()> {
+    let mut missing = requested.to_vec();
+    for response in array(&data["Body"]["ResponseMessages"]["Items"])? {
+        match success(response) {
+            Ok(_) => (),
+            Err(e @ (Error::Expired | Error::AccessDenied)) => return Err(e),
+            Err(_) => continue,
+        }
+        for item in array(&response["Items"])? {
+            let key = id::<ItemId>(&item["ItemId"])?;
+            let index = missing
+                .iter()
+                .position(|i| i == &key)
+                .ok_or(Error::Identity)?;
+            append_item(messages, item, conversation)?;
+            missing.swap_remove(index);
+        }
+    }
+    messages.failed.extend(missing);
+    Ok(())
 }

@@ -23,6 +23,7 @@ async function (request) {
     } catch {
         return {status};
     }
+    if (!data || typeof data !== "object") return {status};
     if (request.action === "StartupData") {
         const settings = data.owaUserConfig?.SessionSettings || {};
         const {IsExplicitLogon, IsShadowMailbox, UserEmailAddress, LogonEmailAddress,
@@ -34,5 +35,25 @@ async function (request) {
             findFolders: data.findFolders
         };
     }
-    return {status, data};
+    // Never forward unused response headers, attachment metadata, HTML,
+    // links, user configuration or response diagnostics to the native side.
+    const fields = new Set([
+        "owaUserConfig","SessionSettings","IsExplicitLogon","IsShadowMailbox",
+        "UserEmailAddress","LogonEmailAddress","ExternalDirectoryTenantGuid",
+        "ExternalDirectoryUserGuid","MailboxGuid","findFolders","Body",
+        "ResponseClass","ResponseCode","ResponseMessages","Items","RootFolder",
+        "Folders","ParentFolder","FolderId","ParentFolderId","FolderClass",
+        "DistinguishedFolderId","DisplayName","UnreadCount","GlobalUnreadCount",
+        "TotalConversationsInView","IndexedOffset","Conversations","Conversation",
+        "ConversationId","ConversationTopic","LastDeliveryTime","InstanceKey",
+        "LastSender","Mailbox","Name","EmailAddress","UniqueSenders","Preview",
+        "HasAttachments","ConversationNodes","TotalConversationNodesCount",
+        "SyncState","__type","ItemId","Id","From","Sender","UniqueBody",
+        "NormalizedBody","BodyType","Value","IsTruncated"
+    ]);
+    const projected = JSON.stringify(data, function (key, value) {
+        if (key === "Value" && this.BodyType !== "Text") return undefined;
+        if (key === "" || Array.isArray(this) || fields.has(key)) return value;
+    });
+    return {status, data: JSON.parse(projected)};
 }

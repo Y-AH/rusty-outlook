@@ -7,16 +7,27 @@ The observed operations below do not establish live authorization.
 
 ## Phase 1 adapter
 
-The [request builder](../../crates/web/src/wire.rs) admits three reads.
+The [request builder](../../crates/web/src/wire.rs) admits five reads.
 The origin must be HTTPS on `outlook.office.com` or `outlook.cloud.microsoft`.
 Paths, actions, shapes and POST settings are fixed. Folder and conversation
 identifiers travel as data. The browser does not follow service redirects.
 
 | Read | Evidence and local behavior |
 |---|---|
-| `StartupData` at `/owa/startupdata.ashx` | October build `20261002003.15` included `owaUserConfig.SessionSettings` and `findFolders.Body.ResponseMessages.Items[].RootFolder.Folders`. Use the named hierarchy for listing. Require a single distinguished `inbox` independent of its label. No standalone count refresh yet. |
-| `FindConversation` at `/owa/service.svc` | December build `20261207005.06` returned direct `Body` results with `FolderId`, `IndexedOffset` and `TotalConversationsInView`. Request 50 rows in descending delivery order. Preserve folder and global counts separately. |
-| `GetConversationItems` at `/owa/service.svc` | Same December build returned one response message per requested conversation. Request one group, up to 100 items, without a sync checkpoint. Ask for text and discard HTML. Report unsupported types and known truncation. |
+| `StartupData` at `/owa/startupdata.ashx` | October build `20261002003.15` included `owaUserConfig.SessionSettings` and `findFolders.Body.ResponseMessages.Items[].RootFolder.Folders`. Use the named hierarchy for listing. Require a single distinguished `inbox` independent of its label. Refresh the named hierarchy before applying counts. |
+| `FindConversation` at `/owa/service.svc` | December build `20261207005.06` returned direct `Body` results with `FolderId`, `IndexedOffset` and `TotalConversationsInView`. Request 50 rows in descending delivery order. Continue with the last InstanceKey when present, otherwise IndexedOffset. Preserve folder and global counts separately. |
+| `GetConversationItems` at `/owa/service.svc` | Same December build returned one response message per requested conversation. Request one group, up to 100 items, with optional opaque SyncState. Ask for text and discard HTML. Report unsupported types and known truncation. |
+| `FindFolder` | December count refresh used a deep indexed page under one folder ID with TotalCount and UnreadCount. Use the Inbox parent when available and merge only known mail folder counts. |
+| `GetItem` | December ItemNormalizedBody requests used ItemIds and individual response messages. Request missing bodies in groups of ten, at most 100 per thread. Check IDs, preserve successful siblings and flag missing results for retry. |
+
+The December condition was a SeekToConditionPageView with an IsEqualTo
+restriction on ConversationInstanceKey. The [fixtures](../../crates/web/src/tests.rs)
+exercise that shape, hierarchy and sparse counts, nodes, missing bodies,
+mixed statuses and an invalid thread sync state. Limits are local choices.
+A rejected sync state can trigger one full thread read. Deletion signals,
+condition expiry codes, reduced text shapes, the Inbox parent as count root
+and live limits still need evidence. Browser projection drops non-text body
+values before transfer. A metadata-only success may still yield a preview.
 
 Use the external directory tenant and user GUIDs as the account key and
 `MailboxGuid` as the mailbox key. Reject missing, shadow or explicit logons and

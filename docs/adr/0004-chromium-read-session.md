@@ -26,7 +26,7 @@ Use an inert same-origin document and an isolated execution world for service
 reads. On expiry allow the Microsoft sign-in bootstrap with an additional
 content policy. Block its mailbox traffic, including its startup request,
 before returning to the inert document. Only the typed service adapter can
-request startup, an indexed conversation page or a conversation. Send cookies
+request the [five typed reads](../contracts/outlook-web.md). Send cookies
 through Chromium's normal same-origin fetch behavior. Hand only parsed mailbox
 values to the native UI. Keep [ADR 0003](0003-remote-content.md) in effect.
 
