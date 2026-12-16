@@ -38,7 +38,7 @@ strace -f -e trace=socket,connect,execve target/debug/rusty-outlook --demo
 ```
 
 The synthetic tracking URL also has an [offline regression test](../../crates/core/tests/thread.rs).
-This check covers the demo process. Browser and live mailbox behavior are unverified.
+This check covers the demo process. Live mailbox behavior requires a separate check.
 
 ## Diagnose a local verification failure
 
@@ -69,3 +69,49 @@ Run `git diff --cached --check` and `git diff --cached --stat`, then review the
 staged patch for credentials, mailbox data and unrelated changes. If a private
 capture is staged, remove that path from the index with `git rm --cached -- <path>`
 and confirm the local file still exists outside version control.
+
+## Check the experimental connection
+
+Use an approved primary test mailbox on Linux with a graphical session and
+one of the [supported browser installations](development-and-config.md#managed-browser).
+Keep private data out of terminal logs, captures and screenshots. Only the
+account owner handles interactive sign-in. Stop on a policy refusal.
+
+1. Choose a disposable unread plain-text message with a known folder count.
+   Establish the baseline without opening it in another reading pane. Include
+   an inert external image on a controlled test host if checking for tracking.
+2. Run `cargo run --locked --features desktop -- --connect`. Check that a
+   separate Chromium window opens. Complete normal sign-in and MFA there.
+   Leave it open. A Microsoft prompt alone does not establish connectivity.
+3. Verify the address in the native status bar and the distinguished Inbox,
+   including its count. If these cannot be verified, sign out locally.
+   Compare the first page and **Load more**. Switch folders during a request.
+4. Open the unread conversation. Verify the body or labeled fallback, sender,
+   folder, unchanged count and row indicator. Independently compare server
+   unread state, absence of receipts and test-host traffic. Use only controlled
+   test items. No mailbox writes are part of this check.
+5. Close the native reader. Check that its browser exits and other browser
+   sessions are undisturbed. Relaunch. Confirm the account again, allowing
+   for required policy prompts. Check expiry and denial separately when those
+   conditions occur. Verify that previous data disappears on failure.
+6. Click **Sign out locally**. Verify that the profile directory is gone.
+   For cleanup with the app closed, use
+   `cargo run --locked --features desktop -- --sign-out`. This forgets local
+   state. OS or organizational single sign-on can still recognize an account.
+
+If Chromium closes, retry with **Sign in**. For a busy profile, close the
+owning app and inspect its status. Never delete an unexplained browser lock
+or attach to another browser. A rejected service read after sign-in can mean
+the account or build requires capabilities this adapter lacks. Record the
+phase and sanitized outcome only. Do not supply a HAR, token or custom header.
+
+### Browser check without an account
+
+```bash
+cargo test --locked -p outlook-web private_chrome_pipe_and_restart -- --ignored
+```
+
+This optional check uses a temporary profile and an installed headless browser.
+It intercepts the Outlook document before dispatch and substitutes synthetic
+responses for startup, page and thread calls. It exercises the pipe, isolated
+world, response projection, restart and local cleanup. It does not establish live service authorization.

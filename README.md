@@ -6,7 +6,9 @@ A native Outlook mail and calendar client for Linux, inspired by
 Explore a synthetic mailbox in a native three-pane reader or print its first
 two Inbox rows in the terminal. Opening a thread preserves unread counts.
 The reader shows plain text and [blocks remote content](docs/adr/0003-remote-content.md).
-The demo runs in memory. Sign-in, synchronization and storage are still planned.
+The demo runs in memory. An experimental connection uses a dedicated
+Chromium profile. The Microsoft sign-in page has been reached. Access to an
+authenticated mailbox and the effect of opening a live thread remain unverified.
 
 ## Run locally
 
@@ -27,6 +29,30 @@ For the terminal demo, run without the desktop feature.
 ```bash
 cargo run --locked -- --demo
 ```
+
+## Connect a primary mailbox on Linux
+
+Use an approved test account. Start the experimental reader explicitly.
+
+```bash
+cargo run --locked --features desktop -- --connect
+```
+
+Complete Microsoft's prompts in the separate Chrome or Chromium window and
+keep that window open. The native reader checks the primary account and
+folder identity before displaying the Inbox. Check the account shown below
+the list. Select a conversation to request its plain text. **Load more**
+requests another page. Times are UTC. Closing the reader retains browser
+state for a possible restart. **Sign out locally** removes only Rusty
+Outlook's browser profile. With the reader closed, the equivalent command is
+
+```bash
+cargo run --locked --features desktop -- --sign-out
+```
+
+The [runbook](docs/operations/runbook.md#check-the-experimental-connection)
+covers prerequisites, policy limitations and live acceptance. No imported
+session material, registration or persistent mail cache is used.
 
 ## Verify
 

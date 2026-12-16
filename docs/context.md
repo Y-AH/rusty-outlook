@@ -48,6 +48,18 @@ Only aggregate findings and public implementation references belong here.
 The original captures contain private mailbox material. See the
 [operation matrix](contracts/outlook-web.md) for individual claims.
 
+## Browser feasibility check on 2026-12-16
+
+Reviewed Rusty Teams `67103ece` again, including `launch.rs`, `browser.rs`,
+`process.rs`, `targets.rs` and its browser ADR. Adopted dedicated profile
+ownership, a visible Microsoft flow, liveness checks and graceful shutdown.
+[ADR 0004](adr/0004-chromium-read-session.md) describes the independent pipe
+and restricted bootstrap. Chrome 158.0.8127.88 redirected the Outlook entry
+point to `outlook.cloud.microsoft`. The first same-origin startup request
+returned HTTP 401 on an empty profile. An inert page alone could not start
+authentication. Running the restricted sign-in bootstrap reached
+`login.microsoftonline.com`. No account was authenticated in this check.
+
 ## Scope
 
 The first release targets one primary mailbox. A native three-pane reader,

@@ -29,5 +29,6 @@ and sign-out. A policy denial must be visible to the user. If the client
 cannot operate with an authorized session, record the limitation and revisit
 the integration decision. The offline demo remains usable independently.
 
-The operating constraints above are accepted. GPUI integration, browser choice
-and the feasibility of the Outlook adapter still require verification.
+[ADR 0004](0004-chromium-read-session.md) records the Chromium transport and
+read boundary. See the [tracker](../tracker.md) for GPUI integration and
+live feasibility evidence.

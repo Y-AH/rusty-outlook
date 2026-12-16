@@ -1,8 +1,9 @@
 # Rusty Outlook
 
-A Rust 2024 workspace for a native Outlook client. The current executable only
-shows synthetic mail. Start with [CONTEXT.md](CONTEXT.md) for vocabulary and
-[docs/README.md](docs/README.md) for decisions, contracts and operations.
+A Rust 2024 workspace for a native Outlook client. Use `--demo` for offline work.
+The experimental `--connect` mode uses a managed browser. Start with
+[CONTEXT.md](CONTEXT.md) for vocabulary and [docs/README.md](docs/README.md)
+for decisions, contracts and operations.
 
 ## Truth and conflicts
 
@@ -31,8 +32,9 @@ shows synthetic mail. Start with [CONTEXT.md](CONTEXT.md) for vocabulary and
 ## Design rules
 
 - Keep launch and presentation in [the app](crates/app/). Pure mailbox rules
-  belong in [outlook-core](crates/core/). Add storage and service adapters when
-  their first callers need them. Keep wire objects out of the views.
+  belong in [outlook-core](crates/core/). Keep Chromium and service reads in
+  [outlook-web](crates/web/). Keep wire objects out of the views. Add storage
+  when its first callers need it.
 - Parse identifiers at the adapter boundary. Preserve case and distinguish
   account, folder, conversation and item identities. Use enums and exhaustive
   matches for closed alternatives. Handle unknown remote values explicitly.

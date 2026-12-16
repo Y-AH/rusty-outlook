@@ -8,8 +8,13 @@ linking its test, observation or accepted ADR and updating the [tracker](tracker
 - Can the dedicated profile resume an authorized Outlook session after a
   restart and after expiry? Exercise interactive sign-in, refusal and sign-out
   on an approved test account.
-- Which account and mailbox identifiers can safely separate cached data across
-  account changes? Prove separation with two synthetic accounts first.
+- Does the target build authorize same-origin browser fetches after sign-in?
+  An unauthenticated startup request returned HTTP 401. Verify the restricted
+  bootstrap finishes and the reduced request shapes work under account policy.
+- Do the directory and mailbox GUIDs in the [adapter](contracts/outlook-web.md)
+  remain stable for cache purposes? Synthetic account and mailbox changes
+  already invalidate the in-memory view. Aliases and delegated logons remain
+  outside the supported primary-mailbox case.
 - Does the managed web session itself update read state, receipts or settings?
   Compare the mailbox before and after a controlled read-only session.
 

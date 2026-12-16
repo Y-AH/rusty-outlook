@@ -3,8 +3,8 @@
 ## Local environment
 
 Use current stable Rust, Cargo, rustfmt and Clippy. Run commands from the
-repository root. Neither demo needs credentials or a browser. The default
-build uses only the standard library and the local core crate. Cargo can need
+repository root. Neither demo needs credentials or a browser. The terminal
+demo depends only on the standard library and the local core crate. Cargo can need
 registry access for a fresh dependency cache.
 
 ```bash
@@ -22,6 +22,8 @@ cargo run --locked --offline -- --demo
 | `cargo run --quiet --locked -- --version` | Print the workspace package version. |
 | `cargo run --quiet --locked -- --demo` | Print two synthetic conversation rows and exit. |
 | `cargo run --locked --features desktop -- --demo` | Open the GPUI reader with the same synthetic mailbox. |
+| `cargo run --locked --features desktop -- --connect` | Start the experimental primary-mailbox reader and managed sign-in. |
+| `cargo run --locked --features desktop -- --sign-out` | Remove the locally managed profile when the reader is closed. |
 
 The optional `desktop` feature builds GPUI with Wayland and X11 support.
 Use a Linux graphical session with graphics drivers, system fonts and the
@@ -31,24 +33,42 @@ For a smaller debug build, prefix desktop commands with
 the argument separator to prevent Cargo from contacting the registry.
 
 An unknown option or extra argument prints usage to standard error and exits
-unsuccessfully. The program does not create an application profile, access a
-mailbox or persist messages. Cargo writes build artifacts under its target
+unsuccessfully. Neither demo creates an application profile, accesses a
+mailbox or persists messages. Cargo writes build artifacts under its target
 directory.
 
 ## Workspace
 
 | Package | Responsibility | Focused command |
 |---|---|---|
-| [rusty-outlook](../../crates/app/) | Launch, synthetic provider, terminal output and optional desktop reader | `cargo test --locked -p rusty-outlook` |
+| [rusty-outlook](../../crates/app/) | Launch, synthetic provider, terminal output, live worker and optional desktop reader | `cargo test --locked -p rusty-outlook` |
 | [outlook-core](../../crates/core/) | Pure mailbox rules and tests | `cargo test --locked -p outlook-core` |
+| [outlook-web](../../crates/web/) | Managed Chromium and read-only Outlook Web requests | `cargo test --locked -p outlook-web` |
 
 Commit `Cargo.lock` with intentional dependency changes. Use the
 [repository checks](../../README.md#verify) before handoff. The
 [CI definition](../../.github/workflows/ci.yaml) runs formatting, Clippy,
 tests and the demo on pull requests or manual dispatch. It has no release job.
 
-## Future runtime
+## Managed browser
 
-The planned browser and cache components are described in the
-[plan](../plan.md). Add configuration here when a setting exists, including
-its default, scope, storage location and sign-out behavior.
+On Linux the live feature selects the first installed executable from
+`/usr/bin/google-chrome`, `/usr/bin/chromium` and `/usr/bin/chromium-browser`.
+It uses a visible sandboxed child and private pipe. GPU acceleration is off
+for that browser after a renderer failure on the development machine.
+No external debug endpoint, existing browser profile or authentication input
+can be supplied. Managed browser or account policies may prevent this flow.
+
+The browser owns sign-in state under `$XDG_DATA_HOME/rusty-outlook/chromium`
+or `$HOME/.local/share/rusty-outlook/chromium` when the data home is unset
+or relative. Keep the data home outside the checkout. The parent and profile
+directories are private. The parent is locked while in use. Unmarked existing
+profiles, symlinks, broad permissions and surviving Chromium singleton locks
+are rejected. Closing retains the browser's own state. Local sign-out removes
+the marked profile after shutdown. No real mail is intentionally cached.
+
+The service uses a 20-second fetch timeout. Interactive navigation can wait
+up to 15 minutes. When idle the worker checks browser liveness every three
+seconds and rechecks the account after two minutes. A service failure clears
+the view and requires a user-initiated retry. See the
+[runbook](runbook.md#check-the-experimental-connection) before connecting.

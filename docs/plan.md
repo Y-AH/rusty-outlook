@@ -16,10 +16,11 @@ lists decisions that could change the plan.
 | Store | SQLite migrations, mailbox isolation, checkpoints and optional search | Publishes committed snapshots. Never holds a transaction across a network request. |
 | Renderer | Safe message display, link handling and inline attachments | Receives explicitly allowed content without session access. |
 
-Only the first two crates exist. Introduce the remaining boundaries as they
-gain callers. Evaluate Tokio for asynchronous work, Serde for wire types,
-SQLite for persistence and GPUI for the desktop. Start with synthetic data so
-the UI and mailbox rules can progress independently of sign-in.
+The experimental [outlook-web crate](../crates/web/) owns the browser session
+and wire adapter under [ADR 0004](adr/0004-chromium-read-session.md).
+The app runs blocking reads on one worker and delivers typed updates to GPUI.
+Keep the synthetic provider independent. Evaluate SQLite when persistence
+has an approved scope.
 
 ## Phase 0 — Investigation and foundation
 
