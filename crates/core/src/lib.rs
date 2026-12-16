@@ -1,0 +1,39 @@
+//! Mailbox rules shared by the desktop client and offline tests.
+
+/// Unread messages in one conversation, as seen from a single folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadCounts {
+    pub in_folder: u32,
+    pub global: u32,
+}
+
+impl UnreadCounts {
+    pub fn is_unread_in_folder(self) -> bool {
+        self.in_folder > 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UnreadCounts;
+
+    #[test]
+    fn unread_elsewhere_does_not_highlight_a_read_inbox_row() {
+        let counts = UnreadCounts {
+            in_folder: 0,
+            global: 2,
+        };
+
+        assert!(!counts.is_unread_in_folder());
+    }
+
+    #[test]
+    fn unread_in_the_folder_highlights_the_row() {
+        let counts = UnreadCounts {
+            in_folder: 1,
+            global: 3,
+        };
+
+        assert!(counts.is_unread_in_folder());
+    }
+}

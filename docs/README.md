@@ -1,0 +1,39 @@
+# Rusty Outlook documentation
+
+Start with the [repository README](../README.md) to run the demo.
+[CONTEXT.md](../CONTEXT.md) defines mailbox terms and [AGENTS.md](../AGENTS.md)
+describes contribution and verification boundaries.
+
+## Source-of-truth order
+
+1. [Application code](../crates/app/src/main.rs), [mailbox rules and tests](../crates/core/src/lib.rs)
+   and [locked dependencies](../Cargo.lock) establish what runs locally.
+2. Accepted architecture decisions record design intent.
+3. Dated [Outlook Web observations](contracts/outlook-web.md) describe the
+   upstream client. The [mailbox contract](contracts/mailbox.md) identifies
+   which behaviors Rusty Outlook currently exercises.
+4. [Open questions](open-questions.md) identify assumptions that need a decision
+   or more evidence.
+
+## Project
+
+- [Context and investigation](context.md) covers goals, evidence and reuse.
+- [Implementation plan](plan.md) defines the milestones and acceptance checks.
+- [Tracker](tracker.md) records status, evidence and outstanding work.
+- [Capture plan](research/capture-plan.md) describes what can still be learned
+  offline and when a targeted capture would help.
+
+## Architecture decisions
+
+- [ADR 0001 — Native client and browser-managed sign-in](adr/0001-native-client-and-browser-session.md)
+- [ADR 0002 — Mailbox cache and synchronization](adr/0002-mailbox-cache-and-sync.md)
+
+## Contracts
+
+- [Outlook Web operations and evidence](contracts/outlook-web.md)
+- [Mailbox behavior and test cases](contracts/mailbox.md)
+
+## Operations
+
+- [Local development and configuration](operations/development-and-config.md)
+- [Runbook](operations/runbook.md)

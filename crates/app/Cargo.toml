@@ -1,0 +1,8 @@
+[package]
+name = "rusty-outlook"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+outlook-core.workspace = true

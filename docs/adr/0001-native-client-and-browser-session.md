@@ -1,0 +1,33 @@
+---
+status: Accepted
+date: 2026-12-16
+---
+
+# Native client with browser-managed sign-in
+
+## Context
+
+The client should follow the Rusty Teams desktop model and work without a new
+Microsoft Entra application registration. Existing captures show mailbox
+requests from an established Outlook Web session. They leave interactive
+sign-in and renewal unverified.
+
+## Decision
+
+- Build an independent Rust application. Keep the mailbox model usable from
+  both a native view and an offline test.
+- Use a dedicated browser profile for interactive Microsoft sign-in. Leave
+  authentication prompts and account policy enforcement to the browser.
+- Keep Outlook Web behavior behind a separate adapter. A HAR, copied
+  authorization header or personal browser profile is never a runtime input.
+- Start with read-only mail. Treat even a read-state update as a mailbox write.
+
+## Consequences
+
+The first live milestone must demonstrate account selection, restart, expiry
+and sign-out. A policy denial must be visible to the user. If the client
+cannot operate with an authorized session, record the limitation and revisit
+the integration decision. The offline demo remains usable independently.
+
+The operating constraints above are accepted. GPUI integration, browser choice
+and the feasibility of the Outlook adapter still require verification.

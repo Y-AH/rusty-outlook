@@ -1,0 +1,36 @@
+### Cargo ###
+/target/
+**/*.rs.bk
+
+### Local environment and captures ###
+.env
+.env.*
+!.env.example
+*.har
+*.har.*
+*.curl
+*.eml
+*.msg
+*.pst
+*.ost
+*.mbox
+*.sqlite*
+*.db
+*.db-*
+*.log
+/captures/
+/profiles/
+/.local/
+
+### IntelliJ IDEA ###
+.idea/
+*.iws
+*.iml
+*.ipr
+
+### VS Code ###
+.vscode/
+
+### Desktop ###
+.DS_Store
+Thumbs.db
