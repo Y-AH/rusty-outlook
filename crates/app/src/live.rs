@@ -127,6 +127,9 @@ impl Source {
         match self {
             Self::Browser(session) => session.page(folder, position),
             Self::Synthetic(provider) => {
+                if folder.as_str() == "archive" && !provider.config.second {
+                    return demo::archive_page(position).ok_or(Error::Checkpoint);
+                }
                 let mail = demo::mailbox(provider.config.second);
                 let folder = mail.folder(folder).ok_or(Error::Protocol)?;
                 Ok(Page {
@@ -171,7 +174,12 @@ impl Source {
         Ok(())
     }
 
-    fn apply(&mut self, mail: &mut Mailbox, request: &Request) -> Result<&'static str, Error> {
+    fn apply(
+        &mut self,
+        mail: &mut Mailbox,
+        request: &Request,
+        cancel: &Cancellation,
+    ) -> Result<&'static str, Error> {
         if !mail.select_folder(&request.folder) {
             return Err(Error::Identity);
         }
@@ -203,9 +211,32 @@ impl Source {
                 for update in self.folders()? {
                     mail.merge_folder(update);
                 }
+                if !cancel.current(request.serial) {
+                    return Ok("Cancelled");
+                }
+                let previous = mail.active_folder().ok_or(Error::Identity)?.rows().len();
                 let page = self.page(&request.folder, &Position::Offset(0))?;
                 outcome = mail.replace_page(page.rows, page.next);
-                if let Some(id) = selected {
+                // Rebuild the visible prefix before publishing. Cap automatic
+                // continuation so one refresh cannot walk a whole live folder.
+                for _ in 1..8 {
+                    if !cancel.current(request.serial)
+                        || outcome != PageOutcome::Applied
+                        || mail
+                            .active_folder()
+                            .is_none_or(|f| f.rows().len() >= previous)
+                    {
+                        break;
+                    }
+                    let Some(next) = mail.next_page() else {
+                        break;
+                    };
+                    let page = self.page(&request.folder, next.position())?;
+                    outcome = mail.merge_page(&next, page.rows, page.next);
+                }
+                if let Some(id) = selected
+                    && cancel.current(request.serial)
+                {
                     self.thread(mail, id)?;
                 }
             }
@@ -241,6 +272,7 @@ fn run(
             Scenario::Offline => "Offline · Saved mail",
             Scenario::Interrupted => "Interrupted · Last snapshot",
             Scenario::Partial => "Partial · Open Field guide proofs",
+            _ if config.persistent => "Saved mail",
             _ => "Up to date",
         };
         let mut provider = match Provider::open(config) {
@@ -321,7 +353,7 @@ fn run(
             let mut candidate = mail.clone();
             let result = match scenario {
                 Some(Scenario::Network | Scenario::Offline) => Err(Error::Offline),
-                _ => source.apply(&mut candidate, &request),
+                _ => source.apply(&mut candidate, &request, cancel),
             };
             let status = match result {
                 Err(Error::Offline) if scenario != Some(Scenario::Offline) && attempt < 2 => {
@@ -329,6 +361,10 @@ fn run(
                         break;
                     }
                     continue;
+                }
+                Err(Error::Http(429)) => {
+                    let _ = updates.send_blocking(Update::Stale(id, "Rate limited · Retry later"));
+                    break;
                 }
                 Err(Error::Offline) => {
                     let _ = updates.send_blocking(Update::Stale(id, "Offline · Showing last sync"));
@@ -432,6 +468,7 @@ pub fn description(state: State) -> &'static str {
             Error::Identity => {
                 "The primary account or mailbox could not be verified. No mail is displayed."
             }
+            Error::Http(429) => "Outlook is rate limiting requests. Try again later.",
             Error::Checkpoint | Error::Protocol | Error::Http(_) => {
                 "Outlook returned an unsupported response. Mailbox access stopped."
             }
@@ -537,6 +574,26 @@ mod tests {
             assert!(matches!(update, Update::Stale(..)));
             model.apply(0, update);
             assert_eq!(model.mail.unwrap().synced_at, synced);
+        }
+    }
+
+    #[test]
+    fn two_continuations_and_a_refresh_preserve_the_loaded_prefix() {
+        let (worker, updates, mut model) = start("");
+        let folder: FolderId = "archive".parse().unwrap();
+        for (action, size) in [
+            (Action::More, 80),
+            (Action::More, 101),
+            (Action::Refresh(Some("archive-100".parse().unwrap())), 101),
+        ] {
+            model.serial = worker.request(folder.clone(), action);
+            model.apply(0, updates.recv_blocking().unwrap());
+            let rows = model.mail.as_ref().unwrap().active_folder().unwrap().rows();
+            assert_eq!(rows.len(), size);
+            assert_eq!(
+                rows.last().unwrap().id.as_str(),
+                format!("archive-{}", size - 1)
+            );
         }
     }
 

@@ -46,7 +46,8 @@ fn main() -> ExitCode {
             return desktop::run(Some(config));
             #[cfg(not(feature = "desktop"))]
             match synthetic::Provider::open(config).and_then(|mut p| p.start()) {
-                Ok(mail) => {
+                Ok(mut mail) => {
+                    mail.select_folder(&"inbox".parse().unwrap());
                     if config.persistent {
                         println!(
                             "SQLite demo · {} · {:?}",

@@ -2,7 +2,7 @@
 use std::time::{Duration, SystemTime};
 
 use outlook_core::{
-    Body, Change, Conversation, FolderUpdate, ItemUpdate, Mailbox, PageOutcome, Position,
+    Body, Change, Conversation, FolderUpdate, ItemUpdate, Mailbox, Page, PageOutcome, Position,
     UnreadCounts,
 };
 
@@ -194,26 +194,11 @@ fn load_pages(mail: &mut Mailbox) {
         None,
     );
     mail.select_folder(&"archive".parse().unwrap());
-    let mut archive = vec![row(
-        "paper",
-        "Noura Salim",
-        "Paper samples",
-        (8, 0),
-        (0, 0),
-        "The uncoated stock is my favorite.",
-    )];
+    let archive = archive_page(&Position::Offset(0)).unwrap();
+    page(mail, archive.rows, archive.next);
     for n in 1..=100 {
         let id = format!("archive-{n}");
-        let subject = format!("Studio journal · {n:03}");
-        let text = "ملخص أسبوع التصميم — Studio notes";
-        archive.push(row(
-            &id,
-            "Lina Omar",
-            &subject,
-            (7, 59 - n % 60),
-            (0, 0),
-            text,
-        ));
+        let text = JOURNAL;
         mail.thread_mut(id.parse().unwrap()).merge([Ok(message(
             &id,
             "archive",
@@ -221,9 +206,45 @@ fn load_pages(mail: &mut Mailbox) {
             text,
         ))]);
     }
-    page(mail, archive, None);
+
     mail.select_folder(&"deleted".parse().unwrap());
     page(mail, vec![], None);
+}
+
+const JOURNAL: &str = "ملخص أسبوع التصميم — Studio notes";
+
+/// An indexed continuation followed by an inclusive condition boundary.
+pub fn archive_page(position: &Position) -> Option<Page> {
+    let (range, next) = match position {
+        Position::Offset(0) => (0..40, Some(Position::Offset(40))),
+        Position::Offset(40) => (40..80, Some(Position::InstanceKey("Journal-79".into()))),
+        Position::InstanceKey(key) if key == "Journal-79" => (79..101, None),
+        _ => return None,
+    };
+    let rows = range
+        .map(|n| {
+            if n == 0 {
+                row(
+                    "paper",
+                    "Noura Salim",
+                    "Paper samples",
+                    (8, 0),
+                    (0, 0),
+                    "The uncoated stock is my favorite.",
+                )
+            } else {
+                row(
+                    &format!("archive-{n}"),
+                    "Lina Omar",
+                    &format!("Studio journal · {n:03}"),
+                    ((480 - n) / 60, (480 - n) % 60),
+                    (0, 0),
+                    JOURNAL,
+                )
+            }
+        })
+        .collect();
+    Some(Page { rows, next })
 }
 
 fn load_threads(mail: &mut Mailbox) {
