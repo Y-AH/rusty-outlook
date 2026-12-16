@@ -42,3 +42,24 @@ Browser state can persist across normal exit under the account's own browser
 policy. Rusty Outlook has no database, credential file or persistence of service
 responses. Sign-out does not revoke other Microsoft sessions. An ambiguous
 profile or a surviving Chromium lock requires investigation before cleanup.
+
+## Request interception review, 2026-12-16
+
+A response-stage interception alone is too late to stop a navigation from
+submitting a request. Check document destinations before dispatch, permit
+only the supported login and Outlook entry paths, and block other requests
+to both Outlook hosts during bootstrap. Inspect the final Outlook response
+before allowing script execution. Reject unexpected reloads and paused
+popup targets. A deployment needing a different identity provider or an
+additional window can fail here. Use this dedicated browser solely for sign-in.
+These controls cover the managed target. They do not certify a third-party
+login page, policy-installed extension or independently opened tab.
+
+[Fetch credentials](https://developer.mozilla.org/en-US/docs/Web/API/Request/credentials)
+govern whether eligible credentials accompany same-origin requests. They do
+not establish that OWA accepts them, or supply application-specific headers.
+The [Graph list API](https://learn.microsoft.com/en-us/graph/api/user-list-messages?view=graph-rest-1.0)
+requires its own authorization. It does not document OWA JSON. Absence of
+sensitive headers in exported observations is inconclusive. After interactive
+login check the inert document, then StartupData and each typed operation
+separately. Stop on refusal. Never copy authorization from another client.

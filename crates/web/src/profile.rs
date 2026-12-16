@@ -1,7 +1,7 @@
 use std::{
     env,
     fs::{self, DirBuilder, File},
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -11,6 +11,7 @@ use crate::{Error, Result};
 /// Refuse to adopt an arbitrary existing Chromium profile.
 pub(super) struct Profile {
     _lock: File,
+    directory: File,
     pub path: PathBuf,
 }
 
@@ -36,7 +37,11 @@ impl Profile {
         let lock = File::open(root).map_err(|_| Error::Profile)?;
         lock.try_lock().map_err(|_| Error::Profile)?;
         let path = root.join("chromium");
-        let new = !path.try_exists().map_err(|_| Error::Profile)?;
+        let new = match DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(_) => return Err(Error::Profile),
+        };
         private_dir(&path)?;
         let marker = path.join(MARKER);
         if new {
@@ -44,10 +49,28 @@ impl Profile {
         } else if !marker.symlink_metadata().is_ok_and(|m| m.is_file()) {
             return Err(Error::Profile);
         }
-        Ok(Self { _lock: lock, path })
+        let directory = File::open(&path).map_err(|_| Error::Profile)?;
+        Ok(Self {
+            _lock: lock,
+            directory,
+            path,
+        })
     }
 
     pub fn ensure_idle(&self) -> Result<()> {
+        // Never delete a replacement directory after shutdown.
+        let meta = self.path.symlink_metadata().map_err(|_| Error::Profile)?;
+        let original = self.directory.metadata().map_err(|_| Error::Profile)?;
+        if !meta.is_dir()
+            || (meta.dev(), meta.ino()) != (original.dev(), original.ino())
+            || !self
+                .path
+                .join(MARKER)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file())
+        {
+            return Err(Error::Profile);
+        }
         // Chromium uses a symlink here. exists() would follow its non-file target.
         match self.path.join("SingletonLock").symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -69,7 +92,10 @@ fn private_dir(path: &Path) -> Result<()> {
         .create(path)
         .map_err(|_| Error::Profile)?;
     let meta = path.symlink_metadata().map_err(|_| Error::Profile)?;
-    if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+    if !meta.is_dir()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.permissions().mode() & 0o077 != 0
+    {
         return Err(Error::Profile);
     }
     Ok(())
@@ -114,4 +140,16 @@ mod tests {
         assert!(Profile::at(&root).is_err());
         assert!(other.is_dir());
     }
+}
+
+#[test]
+fn sign_out_refuses_replacement() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = Profile::at(&temp.path().join("app")).unwrap();
+    let path = profile.path.clone();
+    fs::rename(&path, temp.path().join("old")).unwrap();
+    private_dir(&path).unwrap();
+    File::create_new(path.join(MARKER)).unwrap();
+    assert!(profile.remove().is_err());
+    assert!(path.exists());
 }

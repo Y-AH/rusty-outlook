@@ -53,17 +53,34 @@ fn status(code: u64) -> Result<()> {
     }
 }
 
+fn login_document(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| {
+        matches!(
+            u.origin().ascii_serialization().as_str(),
+            "https://login.microsoftonline.com" | "https://login.live.com"
+        ) && u.username().is_empty()
+            && u.password().is_none()
+    })
+}
+
+fn callback(url: &str) -> bool {
+    outlook_path(url, "/mail/oauthRedirect.html")
+}
+
 fn landing(url: &str) -> bool {
+    ["/owa/", "/mail/", "/owa", "/mail", "/mail/inbox"]
+        .iter()
+        .any(|path| outlook_path(url, path))
+}
+
+fn outlook_path(url: &str, path: &str) -> bool {
     Url::parse(url).is_ok_and(|url| {
         matches!(
             url.origin().ascii_serialization().as_str(),
             "https://outlook.office.com" | "https://outlook.cloud.microsoft"
         ) && url.username().is_empty()
             && url.password().is_none()
-            && matches!(
-                url.path(),
-                "/owa/" | "/mail/" | "/owa" | "/mail" | "/mail/inbox"
-            )
+            && url.path() == path
     })
 }
 
@@ -97,6 +114,16 @@ impl Browser {
             json!({"targetId":target,"flatten":true}),
         )?;
         let session = field(&result, "sessionId")?;
+        // Pause popup pages before script execution. A second target is
+        // outside our single-document authentication boundary.
+        pipe.call(
+            Some(&session),
+            "Target.setAutoAttach",
+            json!({
+                "autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true,
+                "filter":[{"type":"page"}]
+            }),
+        )?;
         Ok(Self {
             pipe,
             session,
@@ -116,24 +143,19 @@ impl Browser {
             Navigation::Synthetic => true,
         };
         self.call("Page.enable", json!({}))?;
+        let tree = self.call("Page.getFrameTree", json!({}))?;
+        let main_frame = field(&tree["frameTree"]["frame"], "id")?;
         self.call("Network.setBypassServiceWorker", json!({"bypass":true}))?;
         self.call("Network.setCacheDisabled", json!({"cacheDisabled":true}))?;
         // Let Chromium follow the interactive authentication redirects. Replace
         // the final document *before* Outlook scripts can render or select mail.
-        let mut patterns = [
-            "https://outlook.office.com/*",
-            "https://outlook.cloud.microsoft/*",
-        ]
-        .map(|pattern| {
-            json!({"urlPattern":pattern,"resourceType":"Document",
-                "requestStage": if synthetic {"Request"} else {"Response"}})
-        })
-        .to_vec();
-        if interactive {
-            for host in ["outlook.office.com", "outlook.cloud.microsoft"] {
-                patterns.push(json!({"urlPattern":format!("https://{host}/owa/startupdata.ashx*"),"requestStage":"Request"}));
-            }
-        }
+        // Inspect the destination before dispatch, including form submissions,
+        // redirects and non-document requests from the bootstrap.
+        let patterns = json!([
+            {"urlPattern":"*","resourceType":"Document","requestStage":"Request"},
+            {"urlPattern":"https://outlook.office.com/*","requestStage":"Request"},
+            {"urlPattern":"https://outlook.cloud.microsoft/*","requestStage":"Request"}
+        ]);
         self.call("Fetch.enable", json!({"patterns":patterns}))?;
         let mut nav = self
             .pipe
@@ -158,20 +180,37 @@ impl Browser {
                         return Err(Error::Offline);
                     }
                     if !synthetic && p["responseStatusCode"].is_null() {
+                        let url = field(&p["request"], "url")?;
+                        let doc = p["resourceType"] == "Document";
+                        let login = login_document(&url);
+                        if doc
+                            && (login
+                                || (p["frameId"] == main_frame && landing(&url))
+                                || (interactive && callback(&url)))
+                        {
+                            self.pipe.send(
+                                Some(&self.session),
+                                "Fetch.continueRequest",
+                                json!({"requestId":request,"interceptResponse":!login}),
+                            )?;
+                            continue;
+                        }
                         self.pipe.send(
                             Some(&self.session),
                             "Fetch.failRequest",
                             json!({"requestId":request,"errorReason":"BlockedByClient"}),
                         )?;
-                        if !interactive {
-                            continue;
+                        if doc {
+                            return Err(Error::Protocol);
                         }
-                        interactive = false;
-                        nav = self.pipe.send(
-                            Some(&self.session),
-                            "Page.navigate",
-                            json!({"url":START}),
-                        )?;
+                        if interactive && outlook_path(&url, "/owa/startupdata.ashx") {
+                            interactive = false;
+                            nav = self.pipe.send(
+                                Some(&self.session),
+                                "Page.navigate",
+                                json!({"url":START}),
+                            )?;
+                        }
                         continue;
                     }
                     let code = if synthetic {
@@ -189,9 +228,7 @@ impl Browser {
                     }
                     status(code)?;
                     let url = field(&p["request"], "url")?;
-                    if !(landing(&url)
-                        || (interactive && url.ends_with("/mail/oauthRedirect.html")))
-                    {
+                    if !(landing(&url) || (interactive && callback(&url))) {
                         return Err(Error::Protocol);
                     }
                     if interactive {
@@ -208,6 +245,9 @@ impl Browser {
                             }),
                         )?;
                         continue;
+                    }
+                    if p["frameId"] != main_frame {
+                        return Err(Error::Protocol);
                     }
                     parked = Some(field(p, "frameId")?);
                     let document = json!({
@@ -239,9 +279,6 @@ impl Browser {
                     {
                         break id.clone();
                     }
-                }
-                Some("Target.detachedFromTarget" | "Inspector.targetCrashed") => {
-                    return Err(Error::Browser);
                 }
                 _ => (),
             }
@@ -310,6 +347,12 @@ mod tests {
     #[test]
     fn exact_landing_only() {
         assert!(landing(START));
+        assert!(!callback("https://evil.invalid/mail/oauthRedirect.html"));
+        assert!(!login_document("https://login.live.com.evil.invalid"));
+        assert!(login_document("https://login.microsoftonline.com/"));
+        assert!(!landing(
+            "https://outlook.office.com/owa/service.svc?action=CreateItem"
+        ));
         assert!(landing("https://outlook.office.com/mail/"));
         assert!(landing("https://outlook.cloud.microsoft/mail/"));
         for url in [

@@ -3536,6 +3536,7 @@ dependencies = [
  "base64",
  "jiff",
  "outlook-core",
+ "rustix",
  "serde_json",
  "tempfile",
  "url",

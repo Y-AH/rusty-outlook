@@ -26,6 +26,9 @@ pub(super) struct Pipe {
 impl Pipe {
     pub fn launch(profile: Profile, cancelled: Arc<AtomicBool>, headless: bool) -> Result<Self> {
         profile.ensure_idle()?;
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(Error::Browser);
+        }
         let binary = [
             "/usr/bin/google-chrome",
             "/usr/bin/chromium",
@@ -130,7 +133,16 @@ impl Pipe {
             bytes.extend_from_slice(&buf[..used]);
             self.socket.consume(used + usize::from(end.is_some()));
             if end.is_some() {
-                return serde_json::from_slice(&bytes).map_err(|_| Error::Browser);
+                let event: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Browser)?;
+                if matches!(
+                    event["method"].as_str(),
+                    Some("Target.detachedFromTarget" | "Inspector.targetCrashed")
+                ) || (event["method"] == "Target.attachedToTarget"
+                    && event["params"]["waitingForDebugger"] == true)
+                {
+                    return Err(Error::Browser);
+                }
+                return Ok(event);
             }
         }
     }
@@ -140,6 +152,11 @@ impl Pipe {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let mut event = self.next(deadline)?;
+            // An unexpected reload must not hang behind an unanswered
+            // Fetch pause, nor replace the parked document.
+            if event["method"] == "Fetch.requestPaused" {
+                return Err(Error::Expired);
+            }
             if event["id"] == id {
                 if event["error"].is_object() {
                     return Err(Error::Browser);
