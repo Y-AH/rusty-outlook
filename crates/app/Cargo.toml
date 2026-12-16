@@ -4,5 +4,10 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+desktop = ["dep:gpui", "dep:gpui_platform"]
+
 [dependencies]
 outlook-core.workspace = true
+gpui = { version = "0.3", optional = true, default-features = false }
+gpui_platform = { version = "0.3", optional = true, default-features = false, features = ["wayland", "x11"] }

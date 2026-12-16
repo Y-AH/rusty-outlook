@@ -1,0 +1,103 @@
+use crate::{Change, FolderId, ItemId};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Body {
+    Text(String),
+    Html(String),
+}
+
+/// Only inert text crosses the reading-pane boundary. No URL or markup
+/// here is a request to load an image, follow a link or fetch a preview.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReadingText<'a> {
+    Unique(&'a str),
+    Normalized(&'a str),
+    Preview(&'a str),
+    Unavailable,
+}
+
+#[derive(Debug)]
+pub struct ItemUpdate {
+    pub id: ItemId,
+    pub folder: Option<FolderId>,
+    pub sender: Option<String>,
+    pub preview: Option<String>,
+    pub unique_body: Change<Body>,
+    pub normalized_body: Change<Body>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Item {
+    pub id: ItemId,
+    pub folder: Option<FolderId>,
+    pub sender: Option<String>,
+    pub preview: Option<String>,
+    unique_body: Option<Body>,
+    normalized_body: Option<Body>,
+}
+
+impl Item {
+    pub fn reading_text(&self) -> ReadingText<'_> {
+        match (&self.unique_body, &self.normalized_body, &self.preview) {
+            (Some(Body::Text(text)), _, _) => ReadingText::Unique(text),
+            (_, Some(Body::Text(text)), _) => ReadingText::Normalized(text),
+            (_, _, Some(text)) => ReadingText::Preview(text),
+            _ => ReadingText::Unavailable,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Thread {
+    items: Vec<Item>,
+    failed: Vec<ItemId>,
+}
+
+impl Thread {
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    pub fn failed(&self) -> &[ItemId] {
+        &self.failed
+    }
+
+    /// Keep earlier content on an item error. A successful retry clears only
+    /// that item's failure, even if the response also contains other failures.
+    pub fn merge(&mut self, batch: impl IntoIterator<Item = Result<ItemUpdate, ItemId>>) {
+        for result in batch {
+            match result {
+                Err(id) => {
+                    if !self.failed.contains(&id) {
+                        self.failed.push(id);
+                    }
+                }
+                Ok(update) => {
+                    self.failed.retain(|id| id != &update.id);
+                    let item = match self.items.iter_mut().find(|item| item.id == update.id) {
+                        Some(item) => item,
+                        None => self.items.push_mut(Item {
+                            id: update.id,
+                            folder: None,
+                            sender: None,
+                            preview: None,
+                            unique_body: None,
+                            normalized_body: None,
+                        }),
+                    };
+                    if let Some(folder) = update.folder {
+                        item.folder = Some(folder);
+                    }
+                    if let Some(sender) = update.sender {
+                        item.sender = Some(sender);
+                    }
+                    if let Some(preview) = update.preview {
+                        item.preview = Some(preview);
+                    }
+                    update.unique_body.apply(&mut item.unique_body);
+                    update.normalized_body.apply(&mut item.normalized_body);
+                }
+            }
+        }
+    }
+}

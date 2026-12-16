@@ -1,5 +1,34 @@
 //! Mailbox rules shared by the desktop client and offline tests.
 
+mod id;
+mod mailbox;
+mod thread;
+
+pub use id::{AccountId, ConversationId, FolderId, ItemId, MailboxId};
+pub use mailbox::{
+    Conversation, Folder, FolderUpdate, Mailbox, PageOutcome, PageRequest, Position,
+};
+pub use thread::{Body, Item, ItemUpdate, ReadingText, Thread};
+
+/// An omitted field in a partial response leaves earlier data intact.
+#[derive(Debug, Default)]
+pub enum Change<T> {
+    #[default]
+    Omitted,
+    Set(T),
+    Remove,
+}
+
+impl<T> Change<T> {
+    fn apply(self, field: &mut Option<T>) {
+        match self {
+            Self::Omitted => {}
+            Self::Set(value) => *field = Some(value),
+            Self::Remove => *field = None,
+        }
+    }
+}
+
 /// Unread messages in one conversation, as seen from a single folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnreadCounts {

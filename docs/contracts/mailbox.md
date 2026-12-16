@@ -16,7 +16,24 @@ a conversation row using the selected folder's unread count.
 The first case occurred in the December capture. The counts here are synthetic.
 An entire folder's badge is a separate value from an individual row.
 
-## Planned test cases
+## In-memory reader
+
+The [mailbox](../../crates/core/src/mailbox.rs) keeps one unfiltered list per
+folder in provider order. Each request belongs to an account, mailbox, folder,
+selection generation and page position. Switching away and back invalidates
+the previous request. A repeated row replaces its summary in place. Keep the
+last page's rows and stop on a repeated instance key or a non-increasing offset.
+
+[Thread updates](../../crates/core/src/thread.rs) are keyed by item ID within
+a conversation. An omitted body, a supplied value and a removal are distinct
+for each representation. The wire signals for removal remain an
+[open question](../open-questions.md). Read the unique plain text first, then
+normalized plain text, then a labeled preview. Otherwise report unavailable
+text. [Remote content is blocked](../adr/0003-remote-content.md).
+
+The [page tests](../../crates/core/tests/mailbox.rs),
+[item tests](../../crates/core/tests/thread.rs) and
+[demo tests](../../crates/app/src/demo.rs) cover these cases offline.
 
 | Case | Input | Expected result |
 |---|---|---|
@@ -26,8 +43,14 @@ An entire folder's badge is a separate value from an individual row.
 | Partial body | A message with a cached body receives a metadata-only update. | Preserve the body. Handle explicit removal separately. |
 | Mixed batch | One item succeeds and another fails. | Keep the successful item and offer a retry for the failed item. |
 | Stale view | A slow Inbox response arrives after moving to Sent. | Keep the active Sent view selected and its contents intact. |
-| Restart | The process stops during a refresh. | Resume from the last committed checkpoint with matching data. |
 | Read-only mode | A user opens an unread conversation. | Issue no mailbox mutation or receipt. Preserve the unread state. |
+| Remote content | HTML contains tracking images, scripts or styles. | Skip HTML, keep plain URLs inert and fetch nothing from the message. |
+
+## Remaining cases
+
+| Case | Input | Expected result |
+|---|---|---|
+| Restart | The process stops during a refresh. | Resume from the last committed checkpoint with matching data. |
 | Inline reuse | Two body references point to the same inline resource. | Share the fetch within the same mailbox and message context. |
 | Untrusted body | HTML includes scripts, an external image and an inline image. | Block execution and remote loading. Resolve the known inline attachment locally. |
 | Ambiguous send | The transport times out after a send starts. | Show an uncertain outcome and reconcile before any repeat attempt. |
