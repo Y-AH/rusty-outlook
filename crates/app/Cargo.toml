@@ -5,9 +5,11 @@ version.workspace = true
 publish.workspace = true
 
 [features]
-desktop = ["dep:outlook-web", "dep:async-channel", "dep:gpui", "dep:gpui_platform"]
+desktop = ["dep:unicode-bidi", "dep:jiff", "dep:outlook-web", "dep:async-channel", "dep:gpui", "dep:gpui_platform"]
 
 [dependencies]
+unicode-bidi = {version = "0.3",optional = true}
+jiff = { version = "0.2", default-features = false, features = ["std"], optional = true }
 outlook-store.workspace = true
 outlook-web = { workspace = true, optional = true }
 async-channel = { version = "2", optional = true }

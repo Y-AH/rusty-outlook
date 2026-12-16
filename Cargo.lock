@@ -4322,9 +4322,11 @@ dependencies = [
  "async-channel",
  "gpui",
  "gpui_platform",
+ "jiff",
  "outlook-core",
  "outlook-store",
  "outlook-web",
+ "unicode-bidi",
 ]
 
 [[package]]

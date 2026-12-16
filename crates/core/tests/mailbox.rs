@@ -151,3 +151,24 @@ fn page_requests_are_bound_to_the_account_and_mailbox() {
         assert!(other.active_folder().unwrap().rows().is_empty());
     }
 }
+
+#[test]
+fn tree_orders_descendants_and_breaks_cycles() {
+    let mut mail = mailbox("demo", "primary");
+    for (name, parent) in [
+        ("leaf", "branch"),
+        ("branch", "Inbox"),
+        ("orphan", "missing"),
+        ("one", "two"),
+        ("two", "one"),
+    ] {
+        mail.merge_folder(FolderUpdate {
+            parent: Change::Set(parent.parse().unwrap()),
+            ..folder(name)
+        });
+    }
+    assert_eq!(
+        mail.folder_tree(),
+        [(0, 0), (3, 1), (2, 2), (1, 0), (4, 0), (5, 0), (6, 1)]
+    );
+}

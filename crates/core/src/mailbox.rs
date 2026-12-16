@@ -305,3 +305,43 @@ impl Mailbox {
         self.threads.entry(id).or_default()
     }
 }
+
+impl Mailbox {
+    /// Folder index and depth in navigation order. Unknown parents are
+    /// top-level until a hierarchy arrives. Break cycles without losing nodes.
+    pub fn folder_tree(&self) -> Vec<(usize, usize)> {
+        let indices: HashMap<_, _> = self
+            .folders
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (&f.id, i))
+            .collect();
+        let mut children = vec![Vec::new(); self.folders.len()];
+        let mut roots = Vec::new();
+        for (i, f) in self.folders.iter().enumerate() {
+            if let Some(&parent) = f.parent.as_ref().and_then(|p| indices.get(p)) {
+                children[parent].push(i);
+            } else {
+                roots.push(i);
+            }
+        }
+        let mut order = Vec::new();
+        let mut seen = HashSet::new();
+        for i in roots.into_iter().chain(0..self.folders.len()) {
+            let mut stack = vec![(i, 0)];
+            while let Some((index, depth)) = stack.pop() {
+                if !seen.insert(index) {
+                    continue;
+                }
+                order.push((index, depth));
+                stack.extend(
+                    children[index]
+                        .iter()
+                        .rev()
+                        .map(|&child| (child, depth + 1)),
+                );
+            }
+        }
+        order
+    }
+}
