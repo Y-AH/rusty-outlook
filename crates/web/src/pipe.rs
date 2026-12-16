@@ -75,6 +75,14 @@ impl Pipe {
             .stderr(Stdio::null());
         if headless {
             command.arg("--headless=new");
+            // The installed-browser test has an empty disposable profile and
+            // synthetic responses. Never prompt a desktop keyring or resolve
+            // remote hosts there. Live launches retain Chromium's defaults.
+            #[cfg(test)]
+            command.args([
+                "--password-store=basic",
+                "--host-resolver-rules=MAP * ~NOTFOUND",
+            ]);
         }
         let child = command
             .arg("about:blank")

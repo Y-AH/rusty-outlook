@@ -176,7 +176,7 @@ impl Browser {
         let mut nav = self
             .pipe
             .send(Some(&self.session), "Page.navigate", json!({"url":START}))?;
-        let deadline = Instant::now() + Duration::from_secs(900);
+        let deadline = Instant::now() + Duration::from_secs(if synthetic { 10 } else { 900 });
         let mut parked = None;
         let frame = loop {
             let event = self.pipe.next(deadline)?;
