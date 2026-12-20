@@ -22,9 +22,25 @@ pub struct MessageDetails {
     pub is_read: Option<bool>,
     pub is_draft: Option<bool>,
     pub from: Option<String>,
-    pub to: Option<Vec<String>>,
-    pub cc: Option<Vec<String>>,
+    pub reply_to: Option<Vec<Recipient>>,
+    pub to: Option<Vec<Recipient>>,
+    pub cc: Option<Vec<Recipient>>,
     pub attachments: Option<Vec<Attachment>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recipient {
+    pub name: Option<String>,
+    pub address: Option<String>,
+}
+
+impl std::fmt::Display for Recipient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (&self.name, &self.address) {
+            (Some(n), Some(a)) if n != a => write!(f, "{n} <{a}>"),
+            (name, addr) => f.write_str(addr.as_deref().or(name.as_deref()).unwrap_or_default()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,7 +54,11 @@ impl MessageDetails {
     fn merge(&mut self, update: Self) {
         self.is_read = update.is_read.or(self.is_read);
         self.is_draft = update.is_draft.or(self.is_draft);
-        for (old, new) in [(&mut self.to, update.to), (&mut self.cc, update.cc)] {
+        for (old, new) in [
+            (&mut self.reply_to, update.reply_to),
+            (&mut self.to, update.to),
+            (&mut self.cc, update.cc),
+        ] {
             if new.is_some() {
                 *old = new;
             }

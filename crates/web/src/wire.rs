@@ -563,11 +563,11 @@ fn details(item: &Value) -> outlook_core::MessageDetails {
                 .iter()
                 .take(100)
                 .filter_map(|r| {
-                    let address = r["EmailAddress"].as_str();
-                    match (r["Name"].as_str(), address) {
-                        (Some(n), Some(a)) if n != a => Some(format!("{n} <{a}>")),
-                        (name, address) => address.or(name).map(String::from),
-                    }
+                    let r = r.get("Mailbox").unwrap_or(r);
+                    let address = r["EmailAddress"].as_str().map(String::from);
+                    let name = r["Name"].as_str().map(String::from);
+                    (address.is_some() || name.is_some())
+                        .then_some(outlook_core::Recipient { name, address })
                 })
                 .collect()
         })
@@ -578,6 +578,7 @@ fn details(item: &Value) -> outlook_core::MessageDetails {
         from: item["From"]["Mailbox"]["EmailAddress"]
             .as_str()
             .map(String::from),
+        reply_to: recipients("ReplyTo"),
         to: recipients("ToRecipients"),
         cc: recipients("CcRecipients"),
         attachments: item["Attachments"].as_array().map(|values| {

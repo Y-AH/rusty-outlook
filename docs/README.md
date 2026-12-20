@@ -37,6 +37,7 @@ describes contribution and verification boundaries.
 - [ADR 0010 — Reuse the browser's own application authorization for typed reads](adr/0010-browser-application-authorization.md)
 - [ADR 0011 — Launch a single native mail application](adr/0011-desktop-mail.md)
 - [ADR 0012 — Scope and reconcile mailbox actions](adr/0012-mailbox-actions.md)
+- [ADR 0013 — Separate local composition from mailbox delivery](adr/0013-session-composition.md)
 
 ## Contracts
 

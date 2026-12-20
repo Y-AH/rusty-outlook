@@ -4506,6 +4506,7 @@ dependencies = [
  "signal-hook",
  "tempfile",
  "unicode-bidi",
+ "unicode-segmentation",
 ]
 
 [[package]]

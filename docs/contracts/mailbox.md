@@ -160,3 +160,24 @@ limits this design to synthetic mail.
 | Inline reuse | Two body references point to the same inline resource. | Share the fetch within the same mailbox and message context. |
 | Untrusted body | HTML includes scripts, an external image and an inline image. | Block execution and remote loading. Resolve the known inline attachment locally. |
 | Ambiguous send | The transport times out after a send starts. | Show an uncertain outcome and reconcile before any repeat attempt. |
+
+## Compose a session draft
+
+Keep one working draft in the connected session. Ctrl+N starts or resumes
+it. Ctrl+R, Ctrl+Shift+R and Ctrl+Shift+F prepare a reply, reply all or
+forward for the first displayed message. The action under a message targets
+that specific item. Require readable body text. Keep the source item ID,
+normalize the subject to one line and quote the available history as text.
+Do not copy original attachments into a forward.
+
+Use explicit address fields only. Prefer ReplyTo when present. Reply all adds
+original To and Cc addresses. Exclude the primary address and duplicates.
+Never derive an address from a display name or infer a Bcc recipient.
+Forward starts without recipients. Suggestions use addresses from loaded
+messages. Review all fields, especially aliases and missing addresses.
+
+Tab and Shift+Tab change fields. Escape hides the draft. Edits and selected
+paths remain in memory until discard or session end. App-initiated close
+asks before discarding. Session loss or process exit can lose the draft.
+A late picker result cannot populate another draft. Selecting files does
+not read or upload their contents. No service draft or delivery is implied.

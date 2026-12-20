@@ -6,10 +6,11 @@ publish.workspace = true
 
 [features]
 default = ["desktop"]
-desktop = ["dep:signal-hook", "dep:unicode-bidi", "dep:jiff", "dep:outlook-web", "dep:async-channel", "dep:gpui", "dep:gpui_platform"]
+desktop = ["dep:signal-hook", "dep:unicode-bidi", "dep:unicode-segmentation", "dep:jiff", "dep:outlook-web", "dep:async-channel", "dep:gpui", "dep:gpui_platform"]
 
 [dependencies]
 signal-hook = { version = "0.3", optional = true }
+unicode-segmentation = { version = "1", optional = true }
 unicode-bidi = {version = "0.3",optional = true}
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"], optional = true }
 outlook-store.workspace = true

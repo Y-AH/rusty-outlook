@@ -188,7 +188,7 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 | 4. Reading and attachments | In progress | Plain text and preview fallback work offline. Verify isolated rendering, inline resources, downloads and search. |
 | Initial live reading | Complete | Continue daily-use work under ADR 0011. |
 | 5. Mailbox actions | Tested offline | Item, folder-scoped thread and bulk read status, partial result handling, receipt suppression, conversation move to Archive, Deleted Items, Inbox or another folder, stale target rejection and no replay. Verify with disposable mail. |
-| 6. Compose | Planned | Verify draft recovery and controlled delivery. |
+| 6. Compose | Local editor tested offline | [Session draft](contracts/mailbox.md#compose-a-session-draft), explicit recipient fields, reply history, plain-text lists and local suggestions. Checked keyboard entry, resume, reply, close prompt and narrow layout in isolated GPUI. File picker interaction, service drafts, upload, recovery and delivery need verification. |
 | 7. Calendar | Planned | Verify range reads, recurring events and authorized responses separately. |
 | 8. Desktop and packaging | Per-user installer | Measure a clean install, restart, resource use and notifications. |
 

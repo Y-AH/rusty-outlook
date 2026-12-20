@@ -96,8 +96,17 @@ impl Reader {
                     .filter_map(|(label, people)| {
                         let people = people.as_ref().filter(|v| !v.is_empty())?;
                         Some(
-                            self.detail(format!("{label}  {}", single_line(&people.join(", "))))
-                                .truncate(),
+                            self.detail(format!(
+                                "{label}  {}",
+                                single_line(
+                                    &people
+                                        .iter()
+                                        .map(ToString::to_string)
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                )
+                            ))
+                            .truncate(),
                         )
                     }),
             )
@@ -113,6 +122,16 @@ impl Reader {
             .when(thread.is_some() && item.details.is_read.is_some(), |d| {
                 d.child(self.message_action(index, item, cx))
             })
+            .when(
+                thread.is_some()
+                    && self.composer.is_none()
+                    && !self.writing()
+                    && matches!(
+                        item.reading_text(),
+                        ReadingText::Unique(_) | ReadingText::Normalized(_)
+                    ),
+                |d| d.child(self.responses(item, index, cx)),
+            )
             .when_some(note, |d, label| d.child(self.detail(label.into())))
             .child(
                 div()

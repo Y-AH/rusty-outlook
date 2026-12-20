@@ -1,4 +1,5 @@
 mod actions;
+mod compose;
 mod instance;
 mod panes;
 mod reading;
@@ -107,6 +108,12 @@ pub fn run(config: Option<Config>) -> ExitCode {
         };
         let open = cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
+                let reader = cx.weak_entity();
+                window.on_window_should_close(cx, move |_, cx| {
+                    reader
+                        .update(cx, |this: &mut Reader, cx| this.allow_close(cx))
+                        .unwrap_or(true)
+                });
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
                 cx.observe_window_bounds(window, |reader: &mut Reader, _, cx| {
@@ -128,6 +135,7 @@ pub fn run(config: Option<Config>) -> ExitCode {
                     } else {
                         LIGHT
                     },
+                    composer: None,
                     auto_page: true,
                     auto_read: false,
                     auto_read_request: None,
@@ -194,6 +202,7 @@ struct Position {
 }
 
 struct Reader {
+    composer: Option<Box<compose::Composer>>,
     auto_page: bool,
     auto_read: bool,
     auto_read_request: Option<u64>,
@@ -279,6 +288,7 @@ impl Reader {
             config.scenario = Scenario::Ready;
         }
         self.expanded = false;
+        self.composer = None;
         self.auto_read = false;
         self.auto_read_request = None;
         self.move_menu = None;
@@ -358,6 +368,7 @@ impl Reader {
                                 reader.move_menu = None;
                             }
                         } else {
+                            reader.composer = None;
                             reader.move_menu = None;
                             reader.account_menu = false;
                             reader.search = None;
@@ -401,6 +412,7 @@ impl Reader {
         self.batch.clear();
         self.move_menu = None;
         self.search = None;
+        self.composer = None;
         self.auto_read = false;
         self.auto_read_request = None;
         self.folder_scroll = ScrollHandle::new();
@@ -625,8 +637,27 @@ impl Reader {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         if key.modifiers.control && key.key == "w" {
-            window.remove_window();
+            if self.allow_close(cx) {
+                window.remove_window();
+            }
             return;
+        }
+        if self.composing() {
+            self.compose_key(key, cx);
+            return;
+        }
+        if key.modifiers.control && key.key == "n" {
+            self.start_mail(cx);
+            return;
+        }
+        if key.modifiers.control && self.search.is_none() && self.model.mail.is_some() {
+            use outlook_core::compose::Response;
+            match (key.key.as_str(), key.modifiers.shift) {
+                ("r", false) => return self.respond_to_first(Response::Reply, cx),
+                ("r", true) => return self.respond_to_first(Response::ReplyAll, cx),
+                ("f", true) => return self.respond_to_first(Response::Forward, cx),
+                _ => {}
+            }
         }
         if key.modifiers.control && key.key == "f" {
             self.toggle_search(cx);
@@ -1068,17 +1099,32 @@ impl Render for Reader {
             .when(self.account_menu, |d| {
                 if self.confirm_sign_out {
                     return d.child(
-                        line().min_h_12().px_5().gap_4().bg(rgb(self.colors.sidebar))
-                            .child(div().flex_1().child("Remove this device’s Outlook sign-in? You’ll need to sign in again."))
-                            .child(div().id("cancel-sign-out").cursor_pointer()
-                                .child("Cancel")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.confirm_sign_out = false;
-                                    cx.notify();
-                                })))
-                            .child(div().id("confirm-sign-out").cursor_pointer()
-                                .text_color(rgb(self.colors.blue)).child("Sign out")
-                                .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))))
+                        line()
+                            .min_h_12()
+                            .px_5()
+                            .gap_4()
+                            .bg(rgb(self.colors.sidebar))
+                            .child(div().flex_1().child(
+                                "Remove this device’s Outlook sign-in and discard any local draft?",
+                            ))
+                            .child(
+                                div()
+                                    .id("cancel-sign-out")
+                                    .cursor_pointer()
+                                    .child("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_sign_out = false;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("confirm-sign-out")
+                                    .cursor_pointer()
+                                    .text_color(rgb(self.colors.blue))
+                                    .child("Sign out")
+                                    .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
+                            ),
                     );
                 }
                 d.child(
@@ -1122,7 +1168,8 @@ impl Render for Reader {
                         ),
                 )
             })
-            .when(self.model.mail.is_some(), |d| {
+            .when(self.composing(), |d| d.child(self.composition(cx)))
+            .when(self.model.mail.is_some() && !self.composing(), |d| {
                 d.child(
                     div()
                         .flex()
@@ -1205,7 +1252,9 @@ impl Render for Reader {
                             ))
                         })
                         .when(
-                            !self.activation_failed && !self.signing_out && state != State::AwaitingInteraction,
+                            !self.activation_failed
+                                && !self.signing_out
+                                && state != State::AwaitingInteraction,
                             |d| {
                                 d.child(
                                     line()
@@ -1273,6 +1322,7 @@ impl Render for Reader {
                     })
                     .when(
                         self.config.is_none()
+                            && !self.composing()
                             && self.model.state.is_some_and(|s| {
                                 !matches!(s, State::SignedOut | State::AwaitingInteraction)
                             }),
@@ -1347,31 +1397,46 @@ impl Reader {
                             .when(!self.compact, |d| d.child("Remote content blocked")),
                     ),
             )
-            .when(self.model.mail.is_some(), |d| {
-                d.child(self.search_field(cx))
-            })
-            .when(self.compact && self.model.mail.is_some(), |d| {
-                d.child(
-                    line()
-                        .id("drawer")
-                        .cursor_pointer()
-                        .rounded_md()
-                        .bg(rgb(self.colors.wash))
-                        .text_color(rgb(self.colors.blue))
-                        .text_sm()
-                        .px_3()
-                        .py_1()
-                        .child(if self.drawer {
-                            "List · F9"
+            .when(self.model.mail.is_some() && !self.composing(), |d| {
+                d.when(!self.writing(), |d| {
+                    d.child(self.read_button(
+                        "new-mail",
+                        if self.composer.is_some() {
+                            "Resume draft"
                         } else {
-                            "Folders · F9"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.drawer = !this.drawer;
-                            cx.notify();
-                        })),
-                )
+                            "New mail"
+                        },
+                        Self::start_mail,
+                        cx,
+                    ))
+                })
+                .child(self.search_field(cx))
             })
+            .when(
+                self.compact && self.model.mail.is_some() && !self.composing(),
+                |d| {
+                    d.child(
+                        line()
+                            .id("drawer")
+                            .cursor_pointer()
+                            .rounded_md()
+                            .bg(rgb(self.colors.wash))
+                            .text_color(rgb(self.colors.blue))
+                            .text_sm()
+                            .px_3()
+                            .py_1()
+                            .child(if self.drawer {
+                                "List · F9"
+                            } else {
+                                "Folders · F9"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.drawer = !this.drawer;
+                                cx.notify();
+                            })),
+                    )
+                },
+            )
             .child(
                 line()
                     .id("theme")
@@ -1399,7 +1464,11 @@ impl Reader {
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(hover)))
                         .child(icon("M6 6l12 12 M6 18 18 6", self.colors.ink))
-                        .on_click(|_, window, _| window.remove_window()),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.allow_close(cx) {
+                                window.remove_window();
+                            }
+                        })),
                 )
             })
     }

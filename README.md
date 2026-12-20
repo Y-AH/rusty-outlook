@@ -33,6 +33,12 @@ folder. Confirm the source and destination before applying the move.
 Automatic marking is off by default. Read receipts are suppressed. These
 write paths have offline test coverage and await live acceptance.
 
+Use **New mail** or **Ctrl+N** for a local draft. Reply, reply all and
+forward start from a message. Choose **Keep in session** to return to the
+mailbox and **Resume draft** to continue. The draft and selected file paths
+are lost when the session ends. Server drafts, uploads and sending are
+unavailable.
+
 The app checks the primary mailbox identity before showing mail. Message text
 is rendered locally with [remote content blocked](docs/adr/0003-remote-content.md).
 Mail is held in memory. Your account policy determines whether sign-in

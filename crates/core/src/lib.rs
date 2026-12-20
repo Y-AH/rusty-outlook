@@ -1,5 +1,6 @@
 //! Mailbox rules shared by the desktop client and offline tests.
 
+pub mod compose;
 mod id;
 mod mailbox;
 mod sync;
@@ -11,7 +12,8 @@ pub use mailbox::{
     Checkpoint, Conversation, Folder, FolderUpdate, Mailbox, PageOutcome, PageRequest, Position,
 };
 pub use thread::{
-    Attachment, Body, ConversationNode, Item, ItemUpdate, MessageDetails, ReadingText, Thread,
+    Attachment, Body, ConversationNode, Item, ItemUpdate, MessageDetails, ReadingText, Recipient,
+    Thread,
 };
 
 /// An omitted field in a partial response leaves earlier data intact.

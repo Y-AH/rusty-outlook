@@ -1241,7 +1241,7 @@ mod read_state {
         let change = change(message(), true);
         let details = &mail.thread(&change.conversations()[0]).unwrap().items()[0].details;
         assert_eq!(
-            details.to.as_ref().unwrap()[0],
+            details.to.as_ref().unwrap()[0].to_string(),
             "Alex <alex@example.invalid>"
         );
         assert_eq!(details.attachments.as_ref().unwrap()[0].size, Some(10));
