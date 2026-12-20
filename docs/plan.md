@@ -1,6 +1,10 @@
 # Implementation plan
 
-The first release is a read-only desktop mail client for one primary mailbox.
+Build a daily-use desktop Outlook client for one primary mailbox, including
+mailbox operations, composition and delivery, then calendar workflows.
+The initial read milestone is complete. Prioritize normal launch, reliable
+mail navigation and synchronization, scoped writes, then drafts and sending.
+Follow [ADR 0011](adr/0011-desktop-mail.md) for launch and user controls.
 The [tracker](tracker.md) owns progress. The [project context](context.md)
 records the original investigation and [open questions](open-questions.md)
 lists decisions that could change the plan.
@@ -16,7 +20,7 @@ lists decisions that could change the plan.
 | Store | SQLite migrations, mailbox isolation, checkpoints and optional search | Publishes committed snapshots. Never holds a transaction across a network request. |
 | Renderer | Safe message display, link handling and inline attachments | Receives explicitly allowed content without session access. |
 
-The experimental [outlook-web crate](../crates/web/) owns the browser session
+The [outlook-web crate](../crates/web/) owns the browser session
 and wire adapter under [ADR 0004](adr/0004-chromium-read-session.md).
 The app runs blocking reads on one worker and delivers typed updates to GPUI.
 Both providers stage snapshots under [ADR 0005](adr/0005-reader-refresh.md).
@@ -37,7 +41,7 @@ Both providers stage snapshots under [ADR 0005](adr/0005-reader-refresh.md).
 evidence or a named gap, and the next live check has a specific question.
 Missing write evidence can remain open while work on reading proceeds.
 
-## Phase 1 — Browser session and read-only connectivity
+## Phase 1 — Browser session and initial connectivity
 
 1. Prototype an isolated Chromium profile on Linux. Present the normal
    Microsoft sign-in when interaction is required. Keep the user's existing
@@ -71,7 +75,7 @@ continue the offline model and UI against a synthetic provider.
 4. Prototype the [SQLite design](adr/0002-mailbox-cache-and-sync.md) with
    synthetic data. Test interruption, invalid checkpoints and migration from
    the preceding schema. Settle data retention before caching real mail.
-5. Implement manual refresh first. Add bounded background refresh with
+5. Implement manual and bounded background refresh with
    backoff, cancellation and a visible last-successful-sync time.
 
 **Exit check.** Replay overlapping pages and partial updates twice without
@@ -106,7 +110,7 @@ synthetic screenshots and confirm no mailbox write occurs on selection.
 5. Evaluate local full-text search over permitted cached fields. Explain the
    coverage of local results. Keep server search separate until verified.
 
-**Read-only release check.** Complete the Phase 1–4 checks on Linux. Open a
+**Reading check.** Complete the Phase 1–4 checks on Linux. Open a
 multi-folder conversation, view a safe body, download a test attachment,
 find cached mail and restart offline. Confirm that external images stay blocked
 by default and that reading leaves the account unchanged.

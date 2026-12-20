@@ -63,6 +63,6 @@ authentication. Running the restricted sign-in bootstrap reached
 ## Scope
 
 The first release targets one primary mailbox. A native three-pane reader,
-offline access and a trustworthy read-only mode come first. Compose, mailbox
+normal startup and reliable mailbox actions come first. Compose, mailbox
 changes and meeting responses have separate verification steps. Cross-platform
 packaging and shared mailboxes remain open until their requirements are known.

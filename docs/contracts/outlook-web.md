@@ -2,10 +2,19 @@
 
 Reviewed on 2026-12-16 using the [capture inventory](../context.md) and
 selected JavaScript bundles. This describes observed upstream behavior.
-The [experimental adapter](../../crates/web/src/lib.rs) implements a subset.
+The [browser adapter](../../crates/web/src/lib.rs) implements a subset.
 The observed operations below do not establish live authorization.
 
-## Phase 1 adapter
+## Current read adapter
+
+Normal launches use the guarded Mail bootstrap directly for silent resume.
+Interactive sign-in retains the original inert probe and guarded handoff.
+After [ADR 0011](../adr/0011-desktop-mail.md), independent reads run on
+startup and navigation. On 2026-12-20 the application verified the separate
+All Inbox request and thread delivery. Earlier experiments below describe
+their respective revisions. The December hierarchy replies contain entries
+with absent unread counts. Preserve the named count for those entries.
+
 
 The [request builder](../../crates/web/src/wire.rs) admits five reads.
 The [bootstrap validator](../../crates/web/src/wire/bootstrap.rs) admits
@@ -18,7 +27,7 @@ identifiers travel as data. The browser does not follow service redirects.
 |---|---|
 | `StartupData` at `/owa/startupdata.ashx` | October build `20261002003.15` included `owaUserConfig.SessionSettings` and `findFolders.Body.ResponseMessages.Items[].RootFolder.Folders`. Use the named hierarchy for listing. Require a single distinguished `inbox` independent of its label. Refresh the named hierarchy before applying counts. |
 | `FindConversation` at `/owa/service.svc` | December build `20261207005.06` returned direct `Body` results with `FolderId`, `IndexedOffset` and `TotalConversationsInView`. Request 50 rows in descending delivery order. Continue with the last InstanceKey when present, otherwise IndexedOffset. Preserve folder and global counts separately. |
-| `GetConversationItems` at `/owa/service.svc` | Same December build returned one response message per requested conversation. Request one group, up to 100 items, with optional opaque SyncState. Ask for text and discard HTML. Report unsupported types and known truncation. |
+| `GetConversationItems` at `/owa/service.svc` | Same December build returned one response message per requested conversation. Request one group, up to 100 items, with optional opaque SyncState. Prefer text and extract inert text from bounded HTML. Report unsupported types and known truncation. |
 | `FindFolder` | December count refresh used a deep indexed page under one folder ID with TotalCount and UnreadCount. Use the Inbox parent when available and merge only known mail folder counts. |
 | `GetItem` | December ItemNormalizedBody requests used ItemIds and individual response messages. Request missing bodies in groups of ten, at most 100 per thread. Check IDs, preserve successful siblings and flag missing results for retry. |
 
@@ -29,8 +38,7 @@ exercise that shape, hierarchy and sparse counts, nodes, missing bodies,
 mixed statuses and an invalid thread sync state. Limits are local choices.
 A rejected sync state can trigger one full thread read. Deletion signals,
 condition expiry codes, reduced text shapes, the Inbox parent as count root
-and live limits still need evidence. Browser projection drops non-text body
-values before transfer. Truncated text may supply an excerpt. It cannot
+and live limits still need evidence. The projection limits HTML before transfer for local text extraction. Truncated text may supply an excerpt. It cannot
 replace an existing body or prevent a bounded GetItem read. A metadata-only
 success keeps a preview and a retry for that ID.
 A superseded selection stops before the next batch. Accept the optional

@@ -23,10 +23,10 @@ cargo run --locked --offline -- --demo
 | `cargo run --quiet --locked -- --demo` | Open an in-memory desktop fixture. |
 | `cargo run --locked --no-default-features -- --demo` | Print two synthetic rows and exit. |
 | `cargo run --locked -- --demo-persistent` | Create or reopen the first SQLite demo and display the Inbox. |
-| `cargo run --locked --features desktop -- --demo-persistent offline` | Read a previously saved synthetic mailbox. |
+| `cargo run --locked -- --demo-persistent offline` | Read a previously saved synthetic mailbox. |
 | `cargo run --locked -- --forget-demo` | Remove the first demo account. Append `switch` for the second. |
-| `cargo run --locked --features desktop -- --connect` | Compatibility alias for normal launch. |
-| `cargo run --locked --features desktop -- --sign-out` | Remove the locally managed profile when the reader is closed. |
+| `cargo run --locked -- --connect` | Compatibility alias for normal launch. |
+| `cargo run --locked -- --sign-out` | Remove the locally managed profile when the reader is closed. |
 
 The default `desktop` feature builds GPUI with Wayland and X11 support.
 Use a Linux graphical session with graphics drivers, system fonts and the
@@ -80,7 +80,7 @@ the marked profile after shutdown. No real mail is intentionally cached.
 
 The isolated service uses a 20-second fetch timeout. The browser startup
 response wait is bounded at 30 seconds. Interactive navigation can wait
-up to 15 minutes. When idle the worker checks browser liveness every three
+up to 15 minutes. GPUI requests a refresh every 90 seconds when idle. The worker checks browser liveness every three
 seconds and rechecks the account after two minutes. A failed identity or liveness check clears
 the view. A failed guarded recheck closes the session because navigation
 invalidates the previous browser context. Independent manual reads can retry
@@ -88,4 +88,4 @@ twice on transient failure and show stale data. A browser command timeout
 closes the pipe because the operation could still be outstanding. An
 unavailable optional read stays disabled until a new session.
 Throttling does not trigger automatic retry. See the
-[runbook](runbook.md#check-the-experimental-connection) before connecting.
+[runbook](runbook.md#check-normal-startup) before connecting.

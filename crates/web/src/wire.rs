@@ -321,7 +321,13 @@ pub(super) fn counts(data: &Value, parent: &FolderId) -> Result<Vec<FolderUpdate
                 id: id(&folder["FolderId"])?,
                 name: None,
                 parent: Change::Omitted,
-                unread: Some(count(&folder["UnreadCount"])?),
+                // Some entries (including non-mail folders returned by a
+                // deep traversal) have no count. Omission never means zero.
+                unread: folder
+                    .get("UnreadCount")
+                    .filter(|v| !v.is_null())
+                    .map(count)
+                    .transpose()?,
             })
         })
         .collect()

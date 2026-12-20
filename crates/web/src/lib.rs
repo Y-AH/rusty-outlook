@@ -30,6 +30,8 @@ pub enum StartupCheck {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     InteractionRequired,
+    LoginTimeout,
+    BootstrapTimeout,
     Cancelled,
     ReadUnavailable,
     RecheckFailed,
@@ -199,6 +201,7 @@ impl<T: Transport> Service<T> {
         }
         .map_err(|e| match e {
             Error::Offline | Error::Http(429) => Error::RecheckFailed,
+            Error::Protocol => Error::StartupResponse,
             other => other,
         })?;
         if self.identity != startup.identity {
@@ -279,9 +282,18 @@ impl<T: Transport> Service<T> {
                 Err(Error::ReadUnavailable) => return Ok(startup.folders),
                 result => result?,
             };
-            let counts = wire::counts(&data, parent)?;
+            let counts = match wire::counts(&data, parent) {
+                Err(Error::Protocol) => {
+                    self.verify()?;
+                    self.capabilities.counts = Access::Unavailable;
+                    return Ok(startup.folders);
+                }
+                result => result?,
+            };
             for update in counts {
-                if let Some(folder) = startup.folders.iter_mut().find(|f| f.id == update.id) {
+                if update.unread.is_some()
+                    && let Some(folder) = startup.folders.iter_mut().find(|f| f.id == update.id)
+                {
                     folder.unread = update.unread;
                 }
             }

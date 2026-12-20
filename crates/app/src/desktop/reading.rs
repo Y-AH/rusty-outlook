@@ -140,32 +140,16 @@ impl Reader {
         let single = mode.messages.get(&row.id);
         let opened = matches!(single, Some(InboxMessage::Open(_)));
         let denied = mode.access.threads == Access::Unavailable;
-        let item_denied = mode.access.items == Access::Unavailable;
-        let can_read_item = !item_denied && matches!(single, Some(InboxMessage::Available(_)));
-        let label = if opened {
-            "Inbox message only"
-        } else {
-            "Preview only"
-        };
+        let label = if opened { "Message" } else { "Preview" };
         let note = match &self.model.pending {
-            Some(Action::Message(..)) => "Loading one Inbox message…",
-            Some(Action::Thread(_)) => "Loading conversation…",
-            _ if opened => "Only this Inbox message was loaded. Other replies may exist.",
-            _ if matches!(single, Some(InboxMessage::NoText)) => {
-                "No complete plain text was available for this message."
+            Some(Action::Message(..) | Action::Thread(_) | Action::OpenInbox) => {
+                "Loading conversation…"
             }
-            _ if denied && item_denied => {
-                "Only the preview is available. Conversation and message reads were refused."
+            _ if opened => "Other replies may be missing.",
+            _ if denied || matches!(single, Some(InboxMessage::NoText)) => {
+                "Only the preview is available."
             }
-            _ if denied && self.config.is_some() => {
-                "Simulated refusal. Only the preview is available."
-            }
-            _ if denied => {
-                "Outlook didn’t authorize full conversations. This preview may end mid-sentence."
-            }
-            _ if item_denied => "Individual message access is unavailable.",
-            _ if mode.startup_page => "This excerpt came with the initial Inbox page.",
-            _ => "The conversation has not loaded.",
+            _ => "Couldn’t load this conversation.",
         };
         let when = self.received(row.received_at);
         div()
@@ -229,43 +213,15 @@ impl Reader {
                             .pt_4()
                             .child(self.detail(note.into())),
                     )
-                    .when(
-                        self.model.pending.is_none() && (can_read_item || !denied),
-                        |d| {
-                            d.child(
-                                line()
-                                    .flex_wrap()
-                                    .flex_shrink_0()
-                                    .gap_2()
-                                    .when(can_read_item, |d| {
-                                        d.child(self.read_button(
-                                            "open-message",
-                                            "Open one Inbox message · F7",
-                                            Self::open_message,
-                                            cx,
-                                        ))
-                                    })
-                                    .when(!denied, |d| {
-                                        d.child(self.read_button(
-                                            "open-thread",
-                                            "Open conversation · Enter",
-                                            Self::retry,
-                                            cx,
-                                        ))
-                                    }),
-                            )
-                        },
-                    ),
+                    .when(self.model.pending.is_none() && !opened && !denied, |d| {
+                        d.child(self.read_button("open-thread", "Try again", Self::retry, cx))
+                    }),
             )
     }
 
     pub(super) fn reading_pane(&self, cx: &mut Context<Self>) -> Div {
         let Some(row) = self.selected.and_then(|i| self.folder().rows().get(i)) else {
-            return self.empty(if self.model.mode.startup_page {
-                "Select an Inbox preview"
-            } else {
-                "Select a conversation"
-            });
+            return self.empty("Select a conversation");
         };
         let Some(thread) = self.mail().thread(&row.id) else {
             return self.preview(row, cx);

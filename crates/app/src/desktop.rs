@@ -126,6 +126,8 @@ pub fn run(config: Option<Config>) -> ExitCode {
                     } else {
                         LIGHT
                     },
+                    auto_page: true,
+                    account_menu: false,
                     expanded: false,
                     compact: false,
                     drawer: false,
@@ -141,6 +143,9 @@ pub fn run(config: Option<Config>) -> ExitCode {
                     body_scroll: ScrollHandle::new(),
                 };
                 reader.connect(cx);
+                if config.is_none() {
+                    reader.start_refresh(cx);
+                }
                 reader
             })
         });
@@ -179,6 +184,8 @@ struct Position {
 }
 
 struct Reader {
+    auto_page: bool,
+    account_menu: bool,
     expanded: bool,
     colors: Palette,
     compact: bool,
@@ -196,6 +203,36 @@ struct Reader {
 }
 
 impl Reader {
+    fn start_refresh(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(90))
+                    .await;
+                if this
+                    .update(cx, |reader, cx| {
+                        if reader.model.pending.is_some() || reader.signing_out {
+                            return;
+                        }
+                        match reader.model.state {
+                            Some(State::Connected) => reader.refresh(cx),
+                            Some(State::Failed(
+                                outlook_web::Error::Offline
+                                | outlook_web::Error::RecheckFailed
+                                | outlook_web::Error::BootstrapTimeout,
+                            )) => reader.connect(cx),
+                            _ => {}
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn connect(&mut self, cx: &mut Context<Self>) {
         if self.signing_out {
             return;
@@ -207,6 +244,8 @@ impl Reader {
         }
         self.expanded = false;
         self.worker = None;
+        self.account_menu = false;
+        self.auto_page = true;
         self.positions.clear();
         self.folder_scroll = ScrollHandle::new();
         let interactive = matches!(
@@ -236,6 +275,14 @@ impl Reader {
                         }
                         let first = reader.model.mail.is_none();
                         let selected = reader.selected_id();
+                        let opening = reader.model.pending == Some(Action::OpenInbox);
+                        let rejected_thread =
+                            matches!(reader.model.pending, Some(Action::Thread(_)))
+                                && matches!(update, live::Update::Limited(..));
+                        if matches!(update, live::Update::Stale(id, _) if id == reader.model.serial)
+                        {
+                            reader.auto_page = false;
+                        }
                         reader.model.apply(generation, update);
                         if reader.model.mail.is_some() {
                             if first && reader.config.is_some() {
@@ -258,6 +305,14 @@ impl Reader {
                             } else {
                                 reader.restore_selection(selected);
                             }
+                            if first && reader.model.mode.startup_page {
+                                reader.request(Action::OpenInbox, cx);
+                            } else if (opening || rejected_thread) && reader.model.pending.is_none()
+                            {
+                                reader.load_selected(cx);
+                            }
+                        } else {
+                            reader.account_menu = false;
                         }
                         cx.notify();
                     })
@@ -275,6 +330,7 @@ impl Reader {
         if self.signing_out || self.config.is_some() {
             return;
         }
+        self.account_menu = false;
         self.signing_out = true;
         self.model.reset(State::SignedOut);
         self.selected = None;
@@ -362,7 +418,12 @@ impl Reader {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.request(Action::Refresh(self.selected_id()), cx);
+        self.auto_page = true;
+        if self.model.mode.permits(&Action::OpenInbox) {
+            self.request(Action::OpenInbox, cx);
+        } else {
+            self.request(Action::Refresh(self.selected_id()), cx);
+        }
     }
 
     fn more(&mut self, cx: &mut Context<Self>) {
@@ -376,6 +437,7 @@ impl Reader {
             return;
         }
         self.drawer = false;
+        self.auto_page = true;
         cx.notify();
         let Some(folder) = self.mail().folders().get(index) else {
             return;
@@ -433,10 +495,22 @@ impl Reader {
         self.selected = Some(index);
         self.list_scroll
             .scroll_to_item(index, ScrollStrategy::Nearest);
-        if !self.model.mode.startup_page && self.mail().thread(&id).is_none() {
-            self.request(Action::Thread(id), cx);
+        if self.model.pending != Some(Action::OpenInbox) && self.mail().thread(&id).is_none() {
+            self.load_selected(cx);
         }
         cx.notify();
+    }
+
+    fn load_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected_id()
+            && self.mail().thread(&id).is_none()
+        {
+            if self.model.mode.access.threads == Access::Unavailable {
+                self.open_message(cx);
+            } else {
+                self.request(Action::Thread(id), cx);
+            }
+        }
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
@@ -489,8 +563,10 @@ impl Reader {
             }
             "f5" => self.refresh(cx),
             "f6" => self.switch_demo(cx),
-            "f7" => self.open_message(cx),
-            "f8" => self.request(Action::OpenInbox, cx),
+            "escape" if self.account_menu => {
+                self.account_menu = false;
+                cx.notify();
+            }
             "escape" if self.drawer => {
                 self.drawer = false;
                 cx.notify();
@@ -636,11 +712,7 @@ impl Reader {
                     .text_sm()
                     .text_color(rgb(self.colors.muted))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(if self.model.mode.startup_page {
-                        "Folder counts"
-                    } else {
-                        "Folders"
-                    }),
+                    .child("Folders"),
             )
             .child(
                 div()
@@ -752,6 +824,14 @@ impl Reader {
             "conversations",
             count,
             cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                if this.auto_page
+                    && this.model.pending.is_none()
+                    && range.end > 1
+                    && range.end.saturating_add(3) >= this.folder().rows().len()
+                    && this.mail().next_page().is_some()
+                {
+                    this.more(cx);
+                }
                 range
                     .map(|index| this.conversation_row(index, cx))
                     .collect::<Vec<_>>()
@@ -778,36 +858,6 @@ impl Reader {
                     }),
             )
             .when(count > 0, |d| d.child(list))
-            .when(self.model.mode.startup_page, |d| {
-                let available = self.model.mode.permits(&Action::OpenInbox);
-                d.child(
-                    line()
-                        .id("open-inbox")
-                        .h_10()
-                        .flex_shrink_0()
-                        .justify_center()
-                        .border_t_1()
-                        .border_color(rgb(self.colors.border))
-                        .text_sm()
-                        .text_color(rgb(self.colors.muted))
-                        .when(available, |d| {
-                            d.cursor_pointer()
-                                .text_color(rgb(self.colors.blue))
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.request(Action::OpenInbox, cx)
-                                    }),
-                                )
-                        })
-                        .child(if !available {
-                            "Initial Inbox page only"
-                        } else if self.model.pending == Some(Action::OpenInbox) {
-                            "Checking Inbox access…"
-                        } else {
-                            "Try full Inbox · F8"
-                        }),
-                )
-            })
             .when(count == 0, |d| {
                 d.child(self.empty(if self.model.pending == Some(Action::More) {
                     "Loading conversations…"
@@ -818,7 +868,9 @@ impl Reader {
                 }))
             })
             .when(
-                count > 0 && !self.model.mode.startup_page && self.mail().next_page().is_some(),
+                count > 0
+                    && (!self.auto_page || self.model.pending == Some(Action::More))
+                    && self.mail().next_page().is_some(),
                 |d| {
                     d.child(
                         line()
@@ -832,7 +884,10 @@ impl Reader {
                             } else {
                                 "Load more"
                             })
-                            .on_click(cx.listener(|this, _, _, cx| this.more(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.auto_page = true;
+                                this.more(cx);
+                            })),
                     )
                 },
             )
@@ -856,6 +911,24 @@ impl Render for Reader {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .child(self.titlebar(window, cx))
+            .when(self.account_menu, |d| {
+                d.child(
+                    line()
+                        .h_12()
+                        .px_5()
+                        .gap_4()
+                        .bg(rgb(self.colors.sidebar))
+                        .child(div().truncate().flex_1().child(self.model.address.clone()))
+                        .child(
+                            line()
+                                .id("sign-out")
+                                .cursor_pointer()
+                                .text_color(rgb(self.colors.blue))
+                                .child("Sign out locally")
+                                .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
+                        ),
+                )
+            })
             .when(self.model.mail.is_some(), |d| {
                 d.child(
                     div()
@@ -986,15 +1059,20 @@ impl Render for Reader {
                     })
                     .when(
                         self.config.is_none()
-                            && self.model.state.is_some_and(|s| s != State::SignedOut),
+                            && self.model.state.is_some_and(|s| {
+                                !matches!(s, State::SignedOut | State::AwaitingInteraction)
+                            }),
                         |d| {
                             d.child(
                                 line()
-                                    .id("sign-out")
+                                    .id("account")
                                     .cursor_pointer()
                                     .text_color(rgb(self.colors.blue))
-                                    .child("Sign out locally")
-                                    .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
+                                    .child("Account")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.account_menu = !this.account_menu;
+                                        cx.notify();
+                                    })),
                             )
                         },
                     ),

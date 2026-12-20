@@ -291,7 +291,7 @@ impl Source {
                 outcome = mail.replace_page(page.rows, page.next);
                 mode.startup_page = false;
                 mode.messages = Arc::default();
-                status = "Independent Inbox read";
+                status = "Up to date";
             }
             Action::More => {
                 if let Some(page_request) = mail.next_page() {
@@ -415,15 +415,7 @@ impl Source {
             }
             Action::Retry(id, item) => self.thread(mail, id, Some(item), current)?,
         }
-        if mode.startup_page {
-            status = if matches!(request.action, Action::Refresh(_))
-                && mail.threads().next().is_none()
-            {
-                "Inbox previews only"
-            } else {
-                "Initial Inbox page"
-            };
-        }
+
         if outcome == PageOutcome::Stalled {
             return Ok("Paging stalled · Refresh to restart");
         }
@@ -544,11 +536,7 @@ fn run(
             mode,
         })
     };
-    let status = if mode.startup_page {
-        "Inbox previews only"
-    } else {
-        status
-    };
+
     if snapshot(0, &mail, status, mode.clone()).is_err() {
         return Ok(());
     }
@@ -607,7 +595,7 @@ fn run(
                 Err(Error::ReadUnavailable) => {
                     mode.access = staged.access;
                     let status = match request.action {
-                        Action::OpenInbox => "Independent Inbox unavailable",
+                        Action::OpenInbox => "Only the latest Inbox messages are available",
                         Action::Message(..) | Action::Retry(..) => "Item bodies unavailable",
                         _ => "Conversation read unavailable",
                     };
@@ -622,6 +610,22 @@ fn run(
                         break;
                     }
                     continue;
+                }
+                Err(Error::Protocol) if config.is_none() => {
+                    // Don't install unrecognized service results. A separate
+                    // verified startup is required to retain the old view.
+                    let status = match request.action {
+                        Action::OpenInbox => "Only the latest Inbox messages are available",
+                        Action::More => "Could not load more messages",
+                        Action::Refresh(_) => "Refresh incomplete · Showing last sync",
+                        _ => "Could not open this message",
+                    };
+                    report(status);
+                    if let Source::Browser(session) = &mut source {
+                        session.verify()?;
+                    }
+                    let _ = updates.send_blocking(Update::Stale(id, status));
+                    break;
                 }
                 Err(Error::Checkpoint) => {
                     // A shifted boundary during a staged refresh must not
@@ -813,6 +817,10 @@ pub fn description(state: State) -> &'static str {
         State::AwaitingInteraction => "Opening your mailbox…",
         State::Connected => "Connected",
         State::Failed(error) => match error {
+            Error::LoginTimeout => "Microsoft sign-in timed out. Your profile has been kept.",
+            Error::BootstrapTimeout => {
+                "Outlook did not finish opening the mailbox. Try reconnecting."
+            }
             Error::InteractionRequired => "Sign in with Microsoft to open your mailbox.",
             Error::ReadUnavailable => "This read is unavailable in the current session.",
             Error::RecheckFailed => "Mailbox verification could not finish. Reconnect when online.",

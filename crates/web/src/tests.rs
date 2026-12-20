@@ -1111,3 +1111,30 @@ fn body_access_is_not_published_when_identity_verification_fails() {
     ));
     assert_eq!(service.capabilities, Capabilities::default());
 }
+
+#[test]
+fn deep_count_refresh_ignores_missing_counts_and_preserves_named_hierarchy() {
+    let mut hierarchy = bundled();
+    hierarchy["findFolders"]["Body"]["ResponseMessages"]["Items"][0]["RootFolder"]["Folders"][2]
+        ["ParentFolderId"] = json!({"Id":"root"});
+    let counts = single(json!({"RootFolder":{"Folders":[
+        {"FolderId":{"Id":"In"}}, {"FolderId":{"Id":"S"},"UnreadCount":0},
+        {"FolderId":{"Id":"Other"},"UnreadCount":null}
+    ]}}));
+    let mut service = guarded(vec![
+        ("recheck", Ok(hierarchy)),
+        ("FindFolder", Ok(counts)),
+        ("recheck", Ok(bundled())),
+    ]);
+    let folders = service.folders().unwrap();
+    assert_eq!(folders[0].unread, Some(3));
+    assert_eq!(
+        folders
+            .iter()
+            .find(|f| f.id.as_str() == "S")
+            .unwrap()
+            .unread,
+        Some(0)
+    );
+    assert_eq!(service.capabilities.counts, Access::Verified);
+}

@@ -143,7 +143,9 @@ impl Browser {
         let pipe = Pipe::launch(Profile::open()?, cancelled, headless)?;
         let mut browser = Self::attach(pipe)?;
         browser.headless = headless;
-        if headless {
+        if !headless {
+            // Preserve the interactive entry point and inert handoff. The
+            // browser, including MFA, remains under Microsoft's control.
             browser.sign_in(Navigation::Resume)?;
         }
         Ok(browser)
@@ -251,12 +253,13 @@ impl Browser {
         let deadline = Instant::now()
             + Duration::from_secs(if synthetic {
                 10
-            } else if self.headless {
-                30
+            } else if self.headless || mode == Navigation::Recheck {
+                45
             } else {
                 900
             });
         let mut login_deadline = None;
+        let mut stage_deadline = Instant::now() + Duration::from_secs(45);
         let mut bootstrap_origin = None;
         let mut local_landing = None;
         let mut startup = None;
@@ -264,9 +267,18 @@ impl Browser {
         let frame = loop {
             // A Microsoft redirect can complete silently. Only a login page
             // that stays open needs an interactive browser.
-            let event = match self.pipe.next(login_deadline.unwrap_or(deadline)) {
+            let event = match self
+                .pipe
+                .next(login_deadline.unwrap_or(deadline.min(stage_deadline)))
+            {
                 Err(Error::Offline) if login_deadline.is_some() => {
                     return Err(Error::InteractionRequired);
+                }
+                Err(Error::Offline) if bootstrap_origin.is_some() => {
+                    return Err(Error::BootstrapTimeout);
+                }
+                Err(Error::Offline) if stage_deadline == deadline && !self.headless => {
+                    return Err(Error::LoginTimeout);
                 }
                 result => result?,
             };
@@ -365,12 +377,15 @@ impl Browser {
                     if frame["unreachableUrl"].is_string() {
                         return Err(Error::Offline);
                     }
-                    if self.headless {
-                        if crate::navigation::login_document(&url) {
-                            login_deadline.get_or_insert(Instant::now() + Duration::from_secs(6));
+                    if crate::navigation::login_document(&url) {
+                        if self.headless {
+                            login_deadline.get_or_insert(Instant::now() + Duration::from_secs(8));
                         } else {
-                            login_deadline = None;
+                            stage_deadline = deadline;
                         }
+                    } else {
+                        login_deadline = None;
+                        stage_deadline = Instant::now() + Duration::from_secs(45);
                     }
                     if frame["id"] != main_frame {
                         return Err(Error::Browser);
@@ -553,7 +568,9 @@ impl Browser {
 
 impl Transport for Browser {
     fn startup(&mut self) -> Result<Startup> {
-        if !self.headless {
+        if self.context == 0 {
+            // Resume through the mail bootstrap itself. A fresh /owa/ probe
+            // can redirect to login before Outlook attempts silent recovery.
             return self
                 .sign_in(Navigation::Interactive)?
                 .ok_or(Error::StartupResponse);

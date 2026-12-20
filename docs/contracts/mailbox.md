@@ -38,7 +38,7 @@ for each representation. The wire signals for removal remain an
 normalized plain text, then a labeled preview. Otherwise report unavailable
 text. When the normalized plain text differs, H toggles that local version
 and the unique text, without requesting anything. Show an available parent
-sender, folder and UTC item delivery time. A metadata-only reply preserves
+sender, folder and local item delivery time. A metadata-only reply preserves
 the prior time. Order messages newest first when all have times. Otherwise
 retain their merge order. [Remote content is blocked](../adr/0003-remote-content.md).
 
@@ -54,27 +54,25 @@ The [page tests](../../crates/core/tests/mailbox.rs),
 | Partial body | A message with a cached body receives a metadata-only update. | Preserve the body. Handle explicit removal separately. |
 | Mixed batch | One item succeeds and another fails. | Keep the successful item and offer a retry for the failed item. |
 | Stale view | A slow Inbox response arrives after moving to Sent. | Keep the active Sent view selected and its contents intact. |
-| Read-only mode | A user opens an unread conversation. | Issue no mailbox mutation or receipt. Preserve the unread state. |
-| Remote content | HTML contains tracking images, scripts or styles. | Skip HTML, keep plain URLs inert and fetch nothing from the message. |
+| Default opening behavior | A user opens an unread conversation. | Issue no mailbox mutation or receipt. Preserve the unread state. |
+| Remote content | HTML contains tracking images, scripts or styles. | Extract inert text, keep plain URLs inert and fetch nothing from the message. |
 
-## Live reader boundary
+## Primary mailbox
 
-Only the explicit desktop `--connect` mode creates a browser worker. Publish
-the primary mailbox and signed-in address together after a successful first
-page and identity check. Start with no selected live conversation. On the
-guarded initial Inbox, clicking a row or navigating by keyboard displays
-only its local preview. Enter on a selected row requests one conversation.
-On an eligible preview, [F7](../adr/0008-one-inbox-message.md) requests
-one Inbox message. Prefer its normalized plain text when available.
-Show the result as a single message with no thread checkpoint, inferred
-parents or other replies. The startup snapshot owns these references and
-bodies in memory. A successful refresh replaces them with fresh references.
-F8 replaces the initial page only after an independent Inbox read from
-offset zero and an identity recheck. Each operation has [separate evidence](../adr/0007-independent-read-checks.md).
-In the independent list, selection can request a thread. Coalesce repeated selections,
-show unsupported or truncated content, and leave unread counts untouched.
-Opening a different folder starts its first page on demand. Load more uses
-the instance key when available or the server offset with the same stale-page rules as the demo.
+A normal launch starts the managed browser worker. Demo launches never
+create one. Publish the address, named hierarchy and startup rows only after
+verifying the primary mailbox. Automatically load All from offset zero.
+Keep startup and All cursors separate. On refusal retain verified previews.
+Select a row to request its conversation. When conversation access is refused,
+an unambiguous startup item can supply a separately verified fallback.
+
+Opening a folder loads its first page. Near the list end, prefetch another
+page only while idle. Pause automatic paging on error. Refresh the active
+view and selected conversation every 90 seconds while idle. Retain selection
+by conversation ID and keep scroll handles per folder. Treat missing folder
+counts as unknown and preserve counts from the named hierarchy.
+An unsupported optional response cannot replace good data. Verify identity
+again before retaining the last snapshot.
 
 A terminal session failure, sign-out or reconnect drops the in-memory mailbox. Ignore
 replies from a superseded worker, including a pending Inbox. The

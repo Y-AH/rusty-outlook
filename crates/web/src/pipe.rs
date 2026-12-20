@@ -153,7 +153,7 @@ impl Pipe {
             let end = buf.iter().position(|c| *c == 0);
             let used = end.unwrap_or(buf.len());
             if bytes.len() + used > 32 * 1024 * 1024 {
-                return Err(Error::Protocol);
+                return Err(Error::Browser);
             }
             bytes.extend_from_slice(&buf[..used]);
             self.socket.consume(used + usize::from(end.is_some()));

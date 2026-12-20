@@ -4,6 +4,23 @@ Baseline on 2026-12-16. [The plan](plan.md) defines milestone acceptance.
 Update the relevant row with the check, revision or dated observation that
 supports a status change. Keep live verification separate from local tests.
 
+## Normal application on 2026-12-20
+
+`fb26522` enables GPUI by default, single-instance activation, per-user menu
+installation and separate sign-in and background session paths. On GNOME
+the no-flag launch with automatic navigation reached a verified primary
+Inbox, independent list and conversation with text. The owner confirmed
+success after interactive authentication. An earlier browser replacement
+required sign-in again. Keeping the authenticated process fixed that handoff.
+A later unsupported response stopped the first session. Offline review found
+13 of 72 folder entries without unread counts. The sparse refresh test
+covers this shape. After the correction a new normal launch reached the Inbox and a full thread, then logged verified folder counts and a completed automatic refresh.
+The silent restart reached a login page. Prompt-free restart remains open.
+
+Checked a second launch and clean child exit. In isolated Xwayland, inspected
+light and narrow dark layouts, mixed-direction text, automatic Archive paging
+through journal 100 and selection after refresh. Accessibility bus unavailable.
+
 ## Current work
 
 | ID | Work | Status | Evidence or next check |
@@ -169,7 +186,7 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 | 2. Sync and storage | Synthetic checks passed | Real storage is gated. Confirm deletion semantics and live checkpoint behavior before extending the cache. |
 | 3. Native reader | Live Inbox displayed | Physical GNOME scaling, accessibility and full thread display remain to be checked. |
 | 4. Reading and attachments | In progress | Plain text and preview fallback work offline. Verify isolated rendering, inline resources, downloads and search. |
-| Read-only release | Pending | Pass all Phase 1–4 checks against the intended Linux environment. |
+| Initial live reading | Complete | Continue daily-use work under ADR 0011. |
 | 5. Mailbox actions | Planned | Confirm scope and reconciliation for each operation. |
 | 6. Compose | Planned | Verify draft recovery and controlled delivery. |
 | 7. Calendar | Planned | Verify range reads, recurring events and authorized responses separately. |
@@ -177,12 +194,5 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 
 ## Next verification
 
-1. On an [authorized launch](operations/runbook.md#check-the-experimental-connection),
-   check manual refresh and F8 separately for an independent Inbox.
-   Leave the refused conversation and item operations disabled.
-   Confirm unread state, receipt suppression and tracking protection
-   independently. Stop on policy refusal.
-2. Check browser resume, expiry, policy refusal and cleanup with a signed-in
-   account. Continue to use synthetic mail for cache recovery tests.
-3. Request targeted evidence only where the remaining uncertainty affects a
-   specific implementation decision. No full mailbox capture is required.
+Verify background refresh, folder changes, expiry and restart with the
+account owner. Use only approved disposable messages for mutations.
