@@ -66,6 +66,42 @@ impl Transport for Fake {
 }
 
 #[test]
+fn connection_errors_preserve_stage_and_never_publish_an_inbox() {
+    struct Replies(std::vec::IntoIter<Result<Value>>);
+    impl Transport for Replies {
+        fn read(&mut self, _: Read<'_>) -> Result<Value> {
+            self.0.next().expect("unexpected retry")
+        }
+    }
+
+    for (responses, expected) in [
+        (
+            vec![Err(Error::StartupUnauthorized)],
+            Error::StartupUnauthorized,
+        ),
+        (vec![Err(Error::AccessDenied)], Error::AccessDenied),
+        (vec![Err(Error::Protocol)], Error::StartupResponse),
+        (
+            vec![Ok(startup()), Err(Error::Expired)],
+            Error::InboxUnauthorized,
+        ),
+        (
+            vec![Ok(startup()), Err(Error::Protocol)],
+            Error::InboxResponse,
+        ),
+        (
+            vec![Ok(startup()), Ok(page()), Err(Error::AccessDenied)],
+            Error::AccessDenied,
+        ),
+    ] {
+        assert_eq!(
+            Service::connect(Replies(responses.into_iter())).err(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
 fn opening_mail_only_reads_and_preserves_folder_state() {
     let fake = Fake(
         vec![

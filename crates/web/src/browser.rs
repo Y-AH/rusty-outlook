@@ -6,23 +6,14 @@ use std::{
 };
 use url::Url;
 
+use crate::navigation::{
+    Destination, START, boot_policy, callback, denied, destination, handoff, landing,
+};
 use crate::{Error, Read, Result, Transport, pipe::Pipe, profile::Profile};
 
-const START: &str = "https://outlook.office.com/owa/";
-// This extra policy is intersected with the site's own policy. The browser
-// may run the sign-in bootstrap but cannot fetch mailbox data. Its attempted
-// startup POST is intercepted at the request stage and never dispatched.
-const BOOT_POLICY: &str = concat!(
-    "default-src 'none'; base-uri 'self'; worker-src 'none'; ",
-    "script-src 'unsafe-inline' https://res.public.onecdn.static.microsoft https://res.cdn.office.net; ",
-    "style-src 'unsafe-inline' https://res.public.onecdn.static.microsoft; ",
-    "frame-src https://login.microsoftonline.com https://login.live.com; ",
-    "form-action https://login.microsoftonline.com https://login.live.com; ",
-    "connect-src https://login.microsoftonline.com https://login.live.com ",
-    "https://res.public.onecdn.static.microsoft https://res.cdn.office.net ",
-    "https://outlook.office.com/owa/startupdata.ashx https://outlook.cloud.microsoft/owa/startupdata.ashx"
-);
 const LANDING: &str = "<!doctype html><meta charset=utf-8><title>Rusty Outlook</title><p>Rusty Outlook is checking this session. Keep this window open while using the native reader.</p>";
+const INERT_POLICY: &str =
+    "default-src 'none'; connect-src 'self'; base-uri 'none'; form-action 'none'";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Navigation {
@@ -53,45 +44,13 @@ fn status(code: u64) -> Result<()> {
     }
 }
 
-fn login_document(url: &str) -> bool {
-    Url::parse(url).is_ok_and(|u| {
-        matches!(
-            u.origin().ascii_serialization().as_str(),
-            "https://login.microsoftonline.com" | "https://login.live.com"
-        ) && u.username().is_empty()
-            && u.password().is_none()
-    })
-}
-
-fn denied(url: &str) -> bool {
-    Url::parse(url).is_ok_and(|u| {
-        u.query_pairs()
-            .chain(url::form_urlencoded::parse(
-                u.fragment().unwrap_or_default().as_bytes(),
-            ))
-            .any(|(k, v)| k == "error" && v == "access_denied")
-    })
-}
-
-fn callback(url: &str) -> bool {
-    outlook_path(url, "/mail/oauthRedirect.html")
-}
-
-fn landing(url: &str) -> bool {
-    ["/owa/", "/mail/", "/owa", "/mail", "/mail/inbox"]
-        .iter()
-        .any(|path| outlook_path(url, path))
-}
-
-fn outlook_path(url: &str, path: &str) -> bool {
-    Url::parse(url).is_ok_and(|url| {
-        matches!(
-            url.origin().ascii_serialization().as_str(),
-            "https://outlook.office.com" | "https://outlook.cloud.microsoft"
-        ) && url.username().is_empty()
-            && url.password().is_none()
-            && url.path() == path
-    })
+fn startup_status(code: u64) -> Result<()> {
+    match code {
+        401 => Err(Error::StartupUnauthorized),
+        440 => Err(Error::StartupExpired),
+        0 | 301 | 302 | 303 | 307 | 308 => Err(Error::StartupRedirect),
+        _ => status(code),
+    }
 }
 
 impl Browser {
@@ -152,11 +111,11 @@ impl Browser {
     }
 
     fn sign_in(&mut self, mode: Navigation) -> Result<()> {
-        let mut interactive = mode == Navigation::Interactive;
-        let synthetic = match mode {
-            Navigation::Resume | Navigation::Interactive => false,
+        let interactive = mode != Navigation::Resume;
+        let (start, synthetic) = match mode {
+            Navigation::Resume | Navigation::Interactive => (START, false),
             #[cfg(test)]
-            Navigation::Synthetic => true,
+            Navigation::Synthetic => ("https://outlook.cloud.microsoft/mail/?synthetic=1", true),
         };
         self.call("Page.enable", json!({}))?;
         let tree = self.call("Page.getFrameTree", json!({}))?;
@@ -175,9 +134,11 @@ impl Browser {
         self.call("Fetch.enable", json!({"patterns":patterns}))?;
         let mut nav = self
             .pipe
-            .send(Some(&self.session), "Page.navigate", json!({"url":START}))?;
+            .send(Some(&self.session), "Page.navigate", json!({"url":start}))?;
         let deadline = Instant::now() + Duration::from_secs(if synthetic { 10 } else { 900 });
-        let mut parked = None;
+        let mut bootstrap_origin = None;
+        let mut local_landing = None;
+        let mut parked = false;
         let frame = loop {
             let event = self.pipe.next(deadline)?;
             if event["id"] == nav
@@ -195,90 +156,61 @@ impl Browser {
                     if !p["responseErrorReason"].is_null() {
                         return Err(Error::Offline);
                     }
-                    if !synthetic && p["responseStatusCode"].is_null() {
-                        let url = field(&p["request"], "url")?;
-                        let doc = p["resourceType"] == "Document";
-                        if denied(&url) {
-                            return Err(Error::AccessDenied);
-                        }
-                        let login = login_document(&url);
-                        if doc
-                            && (login
-                                || (p["frameId"] == main_frame && landing(&url))
-                                || (interactive && callback(&url)))
+                    let url = p["request"]["url"].as_str().ok_or(Error::Browser)?;
+                    let doc = p["resourceType"] == "Document";
+                    let main = p["frameId"] == main_frame;
+                    let pending = p["responseStatusCode"].is_null();
+                    if let Some(target) = &local_landing {
+                        // Do not round-trip through START again. The only
+                        // allowed navigation is fulfilled locally below.
+                        if !pending
+                            || !main
+                            || !doc
+                            || url != target
+                            || p["request"]["method"] != "GET"
                         {
-                            self.pipe.send(
-                                Some(&self.session),
-                                "Fetch.continueRequest",
-                                json!({"requestId":request,"interceptResponse":!login}),
+                            self.block(request)?;
+                            continue;
+                        }
+                    } else if pending {
+                        #[cfg(test)]
+                        if synthetic && main && doc && url == start {
+                            self.document(
+                                request,
+                                &boot_policy(),
+                                r#"<script>
+                                fetch('/owa/startupdata.ashx?app=Mail', {method:'POST'})
+                            </script>"#,
                             )?;
                             continue;
                         }
-                        self.pipe.send(
-                            Some(&self.session),
-                            "Fetch.failRequest",
-                            json!({"requestId":request,"errorReason":"BlockedByClient"}),
-                        )?;
-                        if doc {
-                            return Err(Error::Protocol);
+                        let route = destination(url, doc, main, interactive)?;
+                        if !synthetic && route != Destination::Block {
+                            self.pipe.send(
+                                Some(&self.session),
+                                "Fetch.continueRequest",
+                                json!({"requestId":request,"interceptResponse":route==Destination::Outlook}),
+                            )?;
+                            continue;
                         }
-                        if interactive && outlook_path(&url, "/owa/startupdata.ashx") {
-                            interactive = false;
+                        self.block(request)?;
+                        if let Some(target) = handoff(p, &main_frame, bootstrap_origin.as_deref()) {
                             nav = self.pipe.send(
                                 Some(&self.session),
                                 "Page.navigate",
-                                json!({"url":START}),
+                                json!({"url":target}),
                             )?;
+                            local_landing = Some(target);
                         }
                         continue;
-                    }
-                    let code = if synthetic {
-                        200
-                    } else {
-                        p["responseStatusCode"].as_u64().ok_or(Error::Protocol)?
-                    };
-                    if matches!(code, 301 | 302 | 303 | 307 | 308) {
-                        self.pipe.send(
-                            Some(&self.session),
-                            "Fetch.continueRequest",
-                            json!({"requestId":request}),
-                        )?;
+                    } else if self.continue_outlook(p, url, interactive)? {
                         continue;
                     }
-                    status(code)?;
-                    let url = field(&p["request"], "url")?;
-                    if !(landing(&url) || (interactive && callback(&url))) {
+                    if !main || !doc || parked {
                         return Err(Error::Protocol);
                     }
-                    if interactive {
-                        let mut headers = p["responseHeaders"]
-                            .as_array()
-                            .ok_or(Error::Protocol)?
-                            .clone();
-                        headers.push(json!({"name":"Content-Security-Policy","value":BOOT_POLICY}));
-                        self.pipe.send(
-                            Some(&self.session),
-                            "Fetch.continueResponse",
-                            json!({
-                                "requestId":request,"responseCode":200,"responseHeaders":headers
-                            }),
-                        )?;
-                        continue;
-                    }
-                    if p["frameId"] != main_frame {
-                        return Err(Error::Protocol);
-                    }
-                    parked = Some(field(p, "frameId")?);
-                    let document = json!({
-                        "requestId":request,"responseCode":200,
-                        "responseHeaders":[
-                            {"name":"Content-Type","value":"text/html; charset=utf-8"},
-                            {"name":"Cache-Control","value":"no-store"},
-                            {"name":"Content-Security-Policy","value":"default-src 'none'; connect-src 'self'; base-uri 'none'; form-action 'none'"}
-                        ],"body":BASE64_STANDARD.encode(LANDING)
-                    });
-                    self.pipe
-                        .send(Some(&self.session), "Fetch.fulfillRequest", document)?;
+                    self.document(request, INERT_POLICY, LANDING)?;
+                    parked = true;
                 }
                 Some("Page.frameNavigated") if p["frame"]["parentId"].is_null() => {
                     let frame = &p["frame"];
@@ -289,12 +221,22 @@ impl Browser {
                     if frame["unreachableUrl"].is_string() {
                         return Err(Error::Offline);
                     }
-                    if let Some(id) = &parked
-                        && frame["id"] == *id
-                        && landing(&url)
-                    {
-                        break id.clone();
+                    if frame["id"] != main_frame {
+                        return Err(Error::Browser);
                     }
+                    if parked && landing(&url) && local_landing.as_ref().is_none_or(|v| *v == url) {
+                        break main_frame;
+                    }
+                    bootstrap_origin = if interactive && landing(&url) {
+                        Some(
+                            Url::parse(&url)
+                                .map_err(|_| Error::Protocol)?
+                                .origin()
+                                .ascii_serialization(),
+                        )
+                    } else {
+                        None
+                    };
                 }
                 _ => (),
             }
@@ -311,6 +253,60 @@ impl Browser {
         Ok(())
     }
 
+    fn block(&mut self, request: &Value) -> Result<()> {
+        self.pipe.send(
+            Some(&self.session),
+            "Fetch.failRequest",
+            json!({"requestId":request,"errorReason":"BlockedByClient"}),
+        )?;
+        Ok(())
+    }
+
+    fn document(&mut self, request: &Value, policy: &str, body: &str) -> Result<()> {
+        let document = json!({
+            "requestId":request,"responseCode":200,
+            "responseHeaders":[
+                {"name":"Content-Type","value":"text/html; charset=utf-8"},
+                {"name":"Cache-Control","value":"no-store"},
+                {"name":"Content-Security-Policy","value":policy}
+            ],"body":BASE64_STANDARD.encode(body)
+        });
+        self.pipe
+            .send(Some(&self.session), "Fetch.fulfillRequest", document)?;
+        Ok(())
+    }
+
+    // Return false only for a supported document to replace with LANDING.
+    fn continue_outlook(&mut self, p: &Value, url: &str, interactive: bool) -> Result<bool> {
+        let code = p["responseStatusCode"].as_u64().ok_or(Error::Protocol)?;
+        let request = &p["requestId"];
+        if matches!(code, 301 | 302 | 303 | 307 | 308) {
+            self.pipe.send(
+                Some(&self.session),
+                "Fetch.continueRequest",
+                json!({"requestId":request}),
+            )?;
+            return Ok(true);
+        }
+        status(code)?;
+        if !(landing(url) || (interactive && callback(url))) {
+            return Err(Error::OutlookDestination);
+        }
+        if interactive {
+            let mut headers = p["responseHeaders"]
+                .as_array()
+                .ok_or(Error::Protocol)?
+                .clone();
+            headers.push(json!({"name":"Content-Security-Policy","value":boot_policy()}));
+            self.pipe.send(
+                Some(&self.session),
+                "Fetch.continueResponse",
+                json!({"requestId":request,"responseCode":200,"responseHeaders":headers}),
+            )?;
+        }
+        Ok(interactive)
+    }
+
     pub fn alive(&mut self) -> Result<()> {
         let result = self.call(
             "Runtime.evaluate",
@@ -322,20 +318,8 @@ impl Browser {
         }
         Ok(())
     }
-}
 
-impl Transport for Browser {
-    fn startup(&mut self) -> Result<Value> {
-        match self.read(Read::Startup) {
-            Err(Error::Expired) => {
-                self.sign_in(Navigation::Interactive)?;
-                self.read(Read::Startup)
-            }
-            result => result,
-        }
-    }
-
-    fn read(&mut self, read: Read<'_>) -> Result<Value> {
+    fn fetch(&mut self, read: Read<'_>, check: fn(u64) -> Result<()>) -> Result<Value> {
         let mut result = self.call(
             "Runtime.callFunctionOn",
             json!({
@@ -345,14 +329,34 @@ impl Transport for Browser {
             }),
         )?;
         let reply = &mut result["result"]["value"];
+        if reply["invalidOrigin"] == true {
+            return Err(Error::OutlookDestination);
+        }
         if reply["offline"] == true {
             return Err(Error::Offline);
         }
-        status(reply["status"].as_u64().ok_or(Error::Protocol)?)?;
+        let code = reply["status"].as_u64().ok_or(Error::Protocol)?;
+        check(code)?;
         if reply["data"].is_null() {
             return Err(Error::Protocol);
         }
         Ok(reply["data"].take())
+    }
+}
+
+impl Transport for Browser {
+    fn startup(&mut self) -> Result<Value> {
+        match self.fetch(Read::Startup, startup_status) {
+            Err(Error::StartupUnauthorized | Error::StartupExpired | Error::StartupRedirect) => {
+                self.sign_in(Navigation::Interactive)?;
+                self.fetch(Read::Startup, startup_status)
+            }
+            result => result,
+        }
+    }
+
+    fn read(&mut self, read: Read<'_>) -> Result<Value> {
+        self.fetch(read, status)
     }
 }
 
@@ -361,36 +365,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_landing_only() {
-        assert!(landing(START));
-        assert!(denied(
-            "https://outlook.office.com/mail/#error=access_denied"
-        ));
-        assert!(denied(
-            "https://login.microsoftonline.com/?error=access_denied"
-        ));
-        assert!(!callback("https://evil.invalid/mail/oauthRedirect.html"));
-        assert!(!login_document("https://login.live.com.evil.invalid"));
-        assert!(login_document("https://login.microsoftonline.com/"));
-        assert!(!landing(
-            "https://outlook.office.com/owa/service.svc?action=CreateItem"
-        ));
-        assert!(landing("https://outlook.office.com/mail/"));
-        assert!(landing("https://outlook.cloud.microsoft/mail/"));
-        for url in [
-            "http://outlook.office.com/mail/",
-            "https://outlook.office.com.evil.invalid/mail/",
-            "https://outlook.office.com@evil.invalid/mail/",
-            "https://outlook.office.com:8443/owa/",
-            "https://outlook.office.com/mail/other/",
-            "https://outlook.office.com/owa/service.svc",
-        ] {
-            assert!(!landing(url));
-        }
-    }
-
-    #[test]
     fn denial_expiry_and_transient_errors_are_distinct() {
+        assert_eq!(startup_status(401), Err(Error::StartupUnauthorized));
+        assert_eq!(startup_status(440), Err(Error::StartupExpired));
+        assert_eq!(startup_status(0), Err(Error::StartupRedirect));
+        assert_eq!(startup_status(403), Err(Error::AccessDenied));
+        assert_eq!(startup_status(429), Err(Error::Http(429)));
         assert_eq!(status(403), Err(Error::AccessDenied));
         for code in [0, 302, 401, 440] {
             assert_eq!(status(code), Err(Error::Expired));
@@ -413,11 +393,25 @@ mod tests {
             let mut browser = Browser::attach(pipe).unwrap();
             browser.sign_in(Navigation::Synthetic).unwrap();
             browser.alive().unwrap();
+            let parked = browser.call("Runtime.evaluate",json!({
+                "expression":"location.href === 'https://outlook.cloud.microsoft/owa/' && document.title === 'Rusty Outlook' && !document.scripts.length",
+                "contextId":browser.context,"returnByValue":true
+            })).unwrap();
+            assert_eq!(parked["result"]["value"], true);
             // Replace fetch only in this disposable isolated world. No requests
             // are sent to Outlook even while exercising the production script.
             browser
                 .call("Network.setBlockedURLs", json!({"urls":["*"]}))
                 .unwrap();
+            browser.call("Runtime.evaluate",json!({
+                "expression":"globalThis.fetch = async () => new Response(null, {status:401})",
+                "contextId":browser.context
+            })).unwrap();
+            assert_eq!(
+                browser.fetch(Read::Startup, startup_status),
+                Err(Error::StartupUnauthorized)
+            );
+            assert_eq!(browser.read(Read::Startup), Err(Error::Expired));
             use crate::tests::{page, startup, thread};
             let mut settings = startup();
             settings["owaUserConfig"]["unrelated"] = json!("omit");

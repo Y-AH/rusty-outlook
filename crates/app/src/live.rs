@@ -80,6 +80,9 @@ impl Worker {
         let stop = cancel.clone();
         let join = thread::spawn(move || {
             if let Err(error) = run(config, &stop, incoming, &updates) {
+                if config.is_none() && !stop.stop.load(Ordering::Acquire) {
+                    report(State::Failed(error));
+                }
                 let _ = updates.send_blocking(Update::Failed(error));
             }
         });
@@ -268,6 +271,7 @@ fn run(
     let (mut source, mut mail, address, status) = if let Some(config) = config {
         let status = match config.scenario {
             Scenario::Expired => return Err(Error::Expired),
+            Scenario::Unauthorized => return Err(Error::StartupUnauthorized),
             Scenario::Denied => return Err(Error::AccessDenied),
             Scenario::Offline => "Offline · Saved mail",
             Scenario::Interrupted => "Interrupted · Last snapshot",
@@ -299,6 +303,7 @@ fn run(
         )
     } else {
         let (session, mut inbox) = Session::connect(cancel.stop.clone())?;
+        report(State::Connected);
         inbox.mail.synced_at = Some(SystemTime::now());
         (
             Source::Browser(Box::new(session)),
@@ -450,6 +455,18 @@ impl Model {
         }
     }
 }
+
+// Only fixed, human-readable states go to the terminal. No browser
+// errors, URLs, account strings or mailbox contents belong in diagnostics.
+fn report(state: State) {
+    use std::io::Write;
+    let _ = writeln!(
+        std::io::stdout().lock(),
+        "Rusty Outlook · {}",
+        description(state)
+    );
+}
+
 pub fn description(state: State) -> &'static str {
     match state {
         State::SignedOut => "Signed out of Rusty Outlook on this device.",
@@ -469,7 +486,27 @@ pub fn description(state: State) -> &'static str {
                 "The primary account or mailbox could not be verified. No mail is displayed."
             }
             Error::Http(429) => "Outlook is rate limiting requests. Try again later.",
-            Error::Checkpoint | Error::Protocol | Error::Http(_) => {
+            Error::LoginDestination => "Sign-in stopped at an unsupported login destination.",
+            Error::OutlookDestination => "Sign-in returned to an unsupported Outlook page.",
+            Error::ExtraPage => "Sign-in opened a second browser page. The managed session closed.",
+            Error::StartupUnauthorized => {
+                "Outlook rejected the reader’s mailbox request (HTTP 401)."
+            }
+            Error::StartupExpired => {
+                "Outlook reported an expired session during startup (HTTP 440)."
+            }
+            Error::StartupRedirect => "Outlook redirected the mailbox startup request.",
+            Error::InboxUnauthorized => {
+                "Outlook accepted startup but did not authorize the Inbox check."
+            }
+            Error::StartupResponse => {
+                "Outlook returned unexpected startup data. Mailbox access stopped."
+            }
+            Error::InboxResponse => {
+                "Outlook returned an unexpected Inbox or account verification response."
+            }
+            Error::Http(_) => "Outlook returned an unexpected HTTP status.",
+            Error::Checkpoint | Error::Protocol => {
                 "Outlook returned an unsupported response. Mailbox access stopped."
             }
             Error::Browser => {
@@ -605,7 +642,11 @@ mod tests {
         let start_time = Instant::now();
         drop(worker);
         assert!(start_time.elapsed() < Duration::from_secs(2));
-        for (scenario, reason) in [("expired", Error::Expired), ("denied", Error::AccessDenied)] {
+        for (scenario, reason) in [
+            ("expired", Error::Expired),
+            ("unauthorized", Error::StartupUnauthorized),
+            ("denied", Error::AccessDenied),
+        ] {
             let (_, _, model) = start(scenario);
             assert_eq!(model.state, Some(State::Failed(reason)));
             assert!(model.mail.is_none());

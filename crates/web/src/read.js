@@ -1,7 +1,7 @@
 // Called only in the isolated world on the inert landing document. No DOM,
 // browser storage, authorization headers, cookie export or redirect following.
 async function (request) {
-    if (!["https://outlook.office.com","https://outlook.cloud.microsoft"].includes(location.origin)) return {status: 401};
+    if (!["https://outlook.office.com","https://outlook.cloud.microsoft"].includes(location.origin)) return {invalidOrigin: true};
     const signal = AbortSignal.timeout(20000);
     let response;
     try {
@@ -17,6 +17,7 @@ async function (request) {
         return {offline: true};
     }
     const status = response.status;
+    if (status === 0 && response.type !== "opaqueredirect") return {offline: true};
     if (status !== 200) return {status};
     let data;
     try {

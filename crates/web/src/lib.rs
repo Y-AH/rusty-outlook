@@ -2,6 +2,7 @@
 //! Wire values, service paths and browser control stay private to this crate.
 
 mod browser;
+mod navigation;
 mod pipe;
 mod profile;
 mod wire;
@@ -19,6 +20,15 @@ pub enum Error {
     AccessDenied,
     Identity,
     Protocol,
+    LoginDestination,
+    OutlookDestination,
+    ExtraPage,
+    StartupResponse,
+    StartupUnauthorized,
+    StartupExpired,
+    StartupRedirect,
+    InboxUnauthorized,
+    InboxResponse,
     Checkpoint,
     Http(u16),
     Browser,
@@ -77,7 +87,16 @@ impl<T: Transport> Service<T> {
             identity,
             folders,
             inbox,
-        } = wire::startup(&transport.startup()?)?;
+        } = transport
+            .startup()
+            .and_then(|v| wire::startup(&v))
+            .map_err(|e| {
+                if e == Error::Protocol {
+                    Error::StartupResponse
+                } else {
+                    e
+                }
+            })?;
         let mut mail = Mailbox::new(identity.account.clone(), identity.mailbox.clone());
         for folder in folders {
             mail.merge_folder(folder);
@@ -91,7 +110,13 @@ impl<T: Transport> Service<T> {
             identity,
         };
         let request = mail.next_page().ok_or(Error::Protocol)?;
-        let page = service.page(&inbox, &Position::Offset(0))?;
+        let page = service
+            .page(&inbox, &Position::Offset(0))
+            .map_err(|e| match e {
+                Error::Protocol => Error::InboxResponse,
+                Error::Expired => Error::InboxUnauthorized,
+                _ => e,
+            })?;
         mail.merge_page(&request, page.rows, page.next);
         Ok((service, Inbox { address, mail }))
     }

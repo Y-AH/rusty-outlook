@@ -159,11 +159,13 @@ impl Pipe {
             self.socket.consume(used + usize::from(end.is_some()));
             if end.is_some() {
                 let event: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Browser)?;
-                if event["method"] == "Target.targetCreated"
+                if (event["method"] == "Target.targetCreated"
+                    || (event["method"] == "Target.attachedToTarget"
+                        && event["params"]["waitingForDebugger"] == true))
                     && event["params"]["targetInfo"]["type"] == "page"
                     && event["params"]["targetInfo"]["targetId"].as_str() != self.page.as_deref()
                 {
-                    return Err(Error::Browser);
+                    return Err(Error::ExtraPage);
                 }
                 if matches!(
                     event["method"].as_str(),

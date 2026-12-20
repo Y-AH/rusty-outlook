@@ -16,6 +16,8 @@ pub enum Scenario {
     #[cfg(feature = "desktop")]
     Expired,
     #[cfg(feature = "desktop")]
+    Unauthorized,
+    #[cfg(feature = "desktop")]
     Denied,
     #[cfg(feature = "desktop")]
     Partial,
@@ -40,6 +42,8 @@ impl Config {
             "network" => Scenario::Network,
             #[cfg(feature = "desktop")]
             "expired" => Scenario::Expired,
+            #[cfg(feature = "desktop")]
+            "unauthorized" => Scenario::Unauthorized,
             #[cfg(feature = "desktop")]
             "denied" => Scenario::Denied,
             #[cfg(feature = "desktop")]

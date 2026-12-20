@@ -63,3 +63,25 @@ requires its own authorization. It does not document OWA JSON. Absence of
 sensitive headers in exported observations is inconclusive. After interactive
 login check the inert document, then StartupData and each typed operation
 separately. Stop on refusal. Never copy authorization from another client.
+
+## Interactive handoff review, 2026-12-20
+
+Leave passwords, MFA and cross-device passkeys to the browser. Use the same
+[exact HTTPS sign-in origins](../../crates/web/src/navigation.rs) for login
+documents and the Outlook bootstrap policy. See Microsoft's
+[identity endpoints](https://learn.microsoft.com/en-us/microsoft-365/networking/urls-and-ip-address-ranges?view=o365-worldwide).
+Block unsupported embedded documents individually. An explicit denial,
+unsupported top-level destination or second page stops the session.
+
+Block the bootstrap's startup POST before dispatch. Only a fetch or XHR
+from the main frame to the startup path on its own verified Outlook origin
+can trigger handoff. Fulfill the next navigation to that origin's fixed
+`/owa/` path locally. This avoids another server redirect and discards
+the sign-in query and fragment. The independent typed request still has
+to establish service authorization and primary mailbox identity.
+
+Allow one interactive handoff per connection attempt. If startup still
+fails, close the child and report the stage. Keep the [authorization
+evidence](../contracts/outlook-web.md#startup-authorization) separate from
+claims about which client branch ran. Any different authorization model
+requires review against [ADR 0001](0001-native-client-and-browser-session.md).

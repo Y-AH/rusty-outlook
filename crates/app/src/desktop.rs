@@ -828,6 +828,7 @@ impl Render for Reader {
             })
             .when(self.model.mail.is_none(), |d| {
                 let state = self.model.state.unwrap_or(State::SignedOut);
+                let unauthorized = state == State::Failed(outlook_web::Error::StartupUnauthorized);
                 d.child(
                     div()
                         .flex()
@@ -838,7 +839,9 @@ impl Render for Reader {
                         .px_6()
                         .gap_5()
                         .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
-                            if self.config.is_some() {
+                            if unauthorized {
+                                "Mailbox access unavailable"
+                            } else if self.config.is_some() {
                                 "Synthetic mailbox"
                             } else {
                                 "Microsoft account"
@@ -848,7 +851,7 @@ impl Render for Reader {
                             "Signing out…"
                         } else if !self.model.status.is_empty() {
                             self.model.status
-                        } else if self.config.is_some() {
+                        } else if self.config.is_some() && !unauthorized {
                             match state {
                                 State::Failed(outlook_web::Error::Expired) => {
                                     "Simulated session expiry. Retry to reopen the demo."
@@ -861,6 +864,15 @@ impl Render for Reader {
                             }
                         } else {
                             live::description(state)
+                        })
+                        .when(unauthorized, |d| {
+                            d.child(div().text_sm().text_color(rgb(self.colors.muted)).child(
+                                if self.config.is_some() {
+                                    "Simulated startup failure. No browser was opened."
+                                } else {
+                                    "The reader closed the sign-in window. No mailbox was verified."
+                                },
+                            ))
                         })
                         .when(
                             !self.signing_out && state != State::AwaitingInteraction,
@@ -876,6 +888,8 @@ impl Render for Reader {
                                         .py_2()
                                         .child(if self.config.is_some() {
                                             "Retry demo"
+                                        } else if unauthorized {
+                                            "Retry connection"
                                         } else {
                                             "Sign in"
                                         })
