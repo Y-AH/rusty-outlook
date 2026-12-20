@@ -329,6 +329,7 @@ impl<T: Transport> Service<T> {
         if missing.len() > 100 {
             messages.truncated = true;
         }
+        let mut received_body = false;
         for (batch, ids) in missing.chunks(10).take(10).enumerate() {
             if !current() {
                 return Err(Error::Cancelled);
@@ -338,6 +339,7 @@ impl<T: Transport> Service<T> {
                 continue;
             }
             match self.optional(Read::Items(ids)) {
+                Err(Error::ReadUnavailable) if received_body => return Err(Error::Expired),
                 Err(Error::ReadUnavailable) => {
                     // The refusal already triggered a fresh identity check.
                     messages.failed.extend_from_slice(&missing[batch * 10..]);
@@ -346,15 +348,16 @@ impl<T: Transport> Service<T> {
                 }
                 result => {
                     wire::batch(&result?, id, ids, &mut messages)?;
-                    if ids.iter().any(|key| {
+                    received_body |= ids.iter().any(|key| {
                         !messages.failed.contains(key) && !messages.withheld.contains(key)
-                    }) {
-                        self.capabilities.items = Access::Verified;
-                    }
+                    });
                 }
             }
         }
         self.verify()?;
+        if received_body {
+            self.capabilities.items = Access::Verified;
+        }
         self.capabilities.threads = Access::Verified;
         Ok(messages)
     }

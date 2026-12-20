@@ -908,3 +908,52 @@ fn guarded_thread_and_normalized_body_survive_a_denied_list_check() {
         Err(Error::Expired)
     ));
 }
+
+#[test]
+fn a_truncated_body_is_only_a_preview_until_repaired() {
+    let mut data = thread();
+    let first = &mut data["Body"]["ResponseMessages"]["Items"][0]["Conversation"]["ConversationNodes"]
+        [0]["Items"][0];
+    first["UniqueBody"] = json!({"BodyType":"Text","Value":"Short","IsTruncated":true});
+    let id = "Ab".parse().unwrap();
+    let mut previous = Thread::default();
+    previous.apply(wire::thread(&data, &id, &[]).unwrap());
+    assert_eq!(
+        previous.items()[0].reading_text(),
+        ReadingText::Preview("Short")
+    );
+    assert!(previous.cached_bodies().is_empty());
+    let mut body = items();
+    let item = &mut body["Body"]["ResponseMessages"]["Items"][0]["Items"][0];
+    item["ItemId"]["Id"] = json!("one");
+    item["NormalizedBody"] = json!({"BodyType":"Text","Value":"Complete"});
+    let mut service = guarded(vec![
+        ("GetConversationItems", Ok(data)),
+        ("GetItem", Ok(body)),
+        ("recheck", Ok(bundled())),
+    ]);
+    previous.apply(service.thread(&id, &previous, || true).unwrap());
+    assert_eq!(
+        previous.items()[0].reading_text(),
+        ReadingText::Normalized("Complete")
+    );
+    assert!(previous.truncated);
+    assert!(previous.sync_state.is_none());
+}
+
+#[test]
+fn body_access_is_not_published_when_identity_verification_fails() {
+    let mut body = items();
+    body["Body"]["ResponseMessages"]["Items"][0]["Items"][0]["NormalizedBody"] =
+        json!({"BodyType":"Text","Value":"Unpublished"});
+    let mut service = guarded(vec![
+        ("GetConversationItems", Ok(thread())),
+        ("GetItem", Ok(body)),
+        ("recheck", Err(Error::Expired)),
+    ]);
+    assert!(matches!(
+        service.thread(&"Ab".parse().unwrap(), &Thread::default(), || true),
+        Err(Error::Expired)
+    ));
+    assert_eq!(service.capabilities, Capabilities::default());
+}

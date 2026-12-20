@@ -30,7 +30,9 @@ mixed statuses and an invalid thread sync state. Limits are local choices.
 A rejected sync state can trigger one full thread read. Deletion signals,
 condition expiry codes, reduced text shapes, the Inbox parent as count root
 and live limits still need evidence. Browser projection drops non-text body
-values before transfer. A metadata-only success keeps a preview and a retry for that ID.
+values before transfer. Truncated text may supply an excerpt. It cannot
+replace an existing body or prevent a bounded GetItem read. A metadata-only
+success keeps a preview and a retry for that ID.
 A superseded selection stops before the next batch. Accept the optional
 DateTimeReceived timestamp when parseable. Keep it distinct from the list's
 LastDeliveryTime. Count previously known nodes in a delta only when Internet message IDs allow correlation.

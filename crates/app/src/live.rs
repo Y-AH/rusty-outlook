@@ -480,6 +480,7 @@ fn run(
     let mut checked = Instant::now();
     let mut verified = checked;
     let mut confirmed_recheck = false;
+    let mut confirmed_text = false;
     while !cancel.stop.load(Ordering::Acquire) {
         let request = match commands.recv_timeout(Duration::from_millis(100)) {
             Ok(request) => request,
@@ -581,6 +582,10 @@ fn run(
             mail = candidate;
             if config.is_none() {
                 report_changes(mode.access, staged.access);
+                if !confirmed_text && mail.threads().any(|(_, t)| !t.cached_bodies().is_empty()) {
+                    report("Plain text body received");
+                    confirmed_text = true;
+                }
             }
             mode = staged;
             if snapshot(id, &mail, status, mode).is_err() {

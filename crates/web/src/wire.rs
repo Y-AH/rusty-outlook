@@ -360,6 +360,10 @@ pub(super) fn page(data: &Value, folder: &FolderId) -> Result<Page> {
 }
 
 fn text(v: &Value) -> Change<Body> {
+    if v["IsTruncated"] == true {
+        // An excerpt must not replace cached text or prevent a GetItem read.
+        return Change::Omitted;
+    }
     match (v["BodyType"].as_str(), v["Value"].as_str()) {
         (Some("Text"), Some(value)) if !value.trim().is_empty() => {
             Change::Set(Body::Text(value.into()))
@@ -471,7 +475,13 @@ fn append_item(messages: &mut Messages, item: &Value, requested: &ConversationId
             .and_then(|s| s.parse::<Timestamp>().ok())
             .map(Into::into),
         sender: sender(&item["From"]).or_else(|| sender(&item["Sender"])),
-        preview: item["Preview"].as_str().map(String::from),
+        preview: item["Preview"].as_str().map(String::from).or_else(|| {
+            [&item["UniqueBody"], &item["NormalizedBody"]]
+                .into_iter()
+                .find(|v| v["IsTruncated"] == true && v["BodyType"] == "Text")
+                .and_then(|v| v["Value"].as_str())
+                .map(String::from)
+        }),
         unique_body: text(&item["UniqueBody"]),
         normalized_body: text(&item["NormalizedBody"]),
     });

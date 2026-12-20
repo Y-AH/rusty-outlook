@@ -143,7 +143,9 @@ the fixed `Rusty Outlook ·` status in the launch terminal.
 
 On connection, `Inbox previews only` identifies the bundled startup page.
 `Independent Inbox read` confirms a separate conversation list request.
-Neither confirms that a thread body was retrieved. The reader reports a
+Neither confirms that a thread body was retrieved. The first verified
+nonempty plain body in a session produces **Plain text body received**.
+This does not imply the rest of the conversation is complete. The reader reports a
 completed manual refresh and the first successful automatic identity check
 in each live session. The latter runs after two minutes without another
 successful request. Earlier builds printed only `Connected · Read only`.
