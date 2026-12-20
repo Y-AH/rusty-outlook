@@ -5,6 +5,9 @@ date: 2026-12-16
 
 # Isolate Chromium and admit only typed mailbox reads
 
+[ADR 0006](0006-browser-inbox-previews.md) amends the startup POST rule below.
+All other browser and read restrictions remain in force.
+
 ## Context
 
 [ADR 0001](0001-native-client-and-browser-session.md) leaves browser ownership

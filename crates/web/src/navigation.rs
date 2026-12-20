@@ -20,7 +20,7 @@ const LOGIN_ORIGINS: &[&str] = &[
 ];
 
 // Intersect with the site's own policy on the Outlook bootstrap only.
-// Startup POSTs from that page are still blocked before dispatch.
+// The typed adapter separately checks the sole permitted startup POST.
 pub(super) fn boot_policy() -> String {
     let login = LOGIN_ORIGINS.join(" ");
     format!(
@@ -102,7 +102,7 @@ pub(super) fn landing(url: &str) -> bool {
         .any(|path| outlook_path(url, path))
 }
 
-fn outlook_origin(url: &Url) -> bool {
+pub(super) fn outlook_origin(url: &Url) -> bool {
     url.scheme() == "https"
         && matches!(
             url.origin().ascii_serialization().as_str(),

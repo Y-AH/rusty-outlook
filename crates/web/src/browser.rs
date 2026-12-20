@@ -9,7 +9,7 @@ use url::Url;
 use crate::navigation::{
     Destination, START, boot_policy, callback, denied, destination, handoff, landing,
 };
-use crate::{Error, Read, Result, Transport, pipe::Pipe, profile::Profile};
+use crate::{Error, Read, Result, Startup, Transport, pipe::Pipe, profile::Profile, wire};
 
 const LANDING: &str = "<!doctype html><meta charset=utf-8><title>Rusty Outlook</title><p>Rusty Outlook is checking this session. Keep this window open while using the native reader.</p>";
 const INERT_POLICY: &str =
@@ -19,6 +19,7 @@ const INERT_POLICY: &str =
 enum Navigation {
     Resume,
     Interactive,
+    Recheck,
     #[cfg(test)]
     Synthetic,
 }
@@ -110,10 +111,13 @@ impl Browser {
         self.pipe.call(Some(&self.session), method, params)
     }
 
-    fn sign_in(&mut self, mode: Navigation) -> Result<()> {
+    fn sign_in(&mut self, mode: Navigation) -> Result<Option<Startup>> {
         let interactive = mode != Navigation::Resume;
         let (start, synthetic) = match mode {
-            Navigation::Resume | Navigation::Interactive => (START, false),
+            Navigation::Resume => (START, false),
+            Navigation::Interactive | Navigation::Recheck => {
+                ("https://outlook.office.com/mail/", false)
+            }
             #[cfg(test)]
             Navigation::Synthetic => ("https://outlook.cloud.microsoft/mail/?synthetic=1", true),
         };
@@ -135,9 +139,17 @@ impl Browser {
         let mut nav = self
             .pipe
             .send(Some(&self.session), "Page.navigate", json!({"url":start}))?;
-        let deadline = Instant::now() + Duration::from_secs(if synthetic { 10 } else { 900 });
+        let deadline = Instant::now()
+            + Duration::from_secs(if synthetic {
+                10
+            } else if mode == Navigation::Recheck {
+                30
+            } else {
+                900
+            });
         let mut bootstrap_origin = None;
         let mut local_landing = None;
+        let mut startup = None;
         let mut parked = false;
         let frame = loop {
             let event = self.pipe.next(deadline)?;
@@ -185,6 +197,9 @@ impl Browser {
                             continue;
                         }
                         let route = destination(url, doc, main, interactive)?;
+                        if mode == Navigation::Recheck && main && route == Destination::Login {
+                            return Err(Error::Expired);
+                        }
                         if !synthetic && route != Destination::Block {
                             self.pipe.send(
                                 Some(&self.session),
@@ -193,14 +208,25 @@ impl Browser {
                             )?;
                             continue;
                         }
-                        self.block(request)?;
                         if let Some(target) = handoff(p, &main_frame, bootstrap_origin.as_deref()) {
+                            if synthetic {
+                                self.block(request)?;
+                            } else {
+                                if let Err(check) = Read::Startup.validate_bootstrap(&p["request"])
+                                {
+                                    self.block(request)?;
+                                    return Err(Error::StartupRequest(check));
+                                }
+                                startup = Some(self.receive_startup(request, &main_frame)?);
+                            }
                             nav = self.pipe.send(
                                 Some(&self.session),
                                 "Page.navigate",
                                 json!({"url":target}),
                             )?;
                             local_landing = Some(target);
+                        } else {
+                            self.block(request)?;
                         }
                         continue;
                     } else if self.continue_outlook(p, url, interactive)? {
@@ -250,7 +276,67 @@ impl Browser {
             json!({"frameId":frame,"worldName":"rusty-outlook"}),
         )?;
         self.context = world["executionContextId"].as_u64().ok_or(Error::Browser)?;
-        Ok(())
+        Ok(startup)
+    }
+
+    // Continue the browser's own verified read unchanged, exactly once.
+    // Pause the reply before the web client can see it, even on redirects.
+    fn receive_startup(&mut self, request: &Value, main: &str) -> Result<Startup> {
+        self.pipe.send(
+            Some(&self.session),
+            "Fetch.continueRequest",
+            json!({"requestId":request,"interceptResponse":true}),
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut body_command = None;
+        loop {
+            let event = self.pipe.next(deadline)?;
+            if !event["error"].is_null() {
+                return Err(Error::Browser);
+            }
+            if body_command.is_some_and(|id: u64| event["id"] == id) {
+                self.block(request)?;
+                return decode_startup(&event["result"]);
+            }
+            let p = &event["params"];
+            match event["method"].as_str() {
+                Some("Page.frameNavigated") if p["frame"]["parentId"].is_null() => {
+                    return Err(Error::Expired);
+                }
+                Some("Fetch.requestPaused") if p["requestId"] == *request => {
+                    if body_command.is_some()
+                        || p["frameId"] != main
+                        || event["sessionId"] != self.session
+                    {
+                        return Err(Error::Identity);
+                    }
+                    let result = if p["responseErrorReason"].is_null() {
+                        p["responseStatusCode"]
+                            .as_u64()
+                            .ok_or(Error::StartupResponse)
+                            .and_then(startup_status)
+                    } else {
+                        Err(Error::Offline)
+                    };
+                    if let Err(error) = result {
+                        self.block(request)?;
+                        return Err(error);
+                    }
+                    body_command = Some(self.pipe.send(
+                        Some(&self.session),
+                        "Fetch.getResponseBody",
+                        json!({"requestId":request}),
+                    )?);
+                }
+                Some("Fetch.requestPaused") => self.block(&p["requestId"])?,
+                _ => (),
+            }
+        }
+    }
+
+    pub(super) fn recheck(&mut self) -> Result<Startup> {
+        self.sign_in(Navigation::Recheck)?
+            .ok_or(Error::StartupResponse)
     }
 
     fn block(&mut self, request: &Value) -> Result<()> {
@@ -345,13 +431,13 @@ impl Browser {
 }
 
 impl Transport for Browser {
-    fn startup(&mut self) -> Result<Value> {
+    fn startup(&mut self) -> Result<Startup> {
         match self.fetch(Read::Startup, startup_status) {
             Err(Error::StartupUnauthorized | Error::StartupExpired | Error::StartupRedirect) => {
-                self.sign_in(Navigation::Interactive)?;
-                self.fetch(Read::Startup, startup_status)
+                self.sign_in(Navigation::Interactive)?
+                    .ok_or(Error::StartupResponse)
             }
-            result => result,
+            result => wire::startup(&result?),
         }
     }
 
@@ -360,9 +446,55 @@ impl Transport for Browser {
     }
 }
 
+// Parse only as JSON, including application/x-javascript responses. No
+// script execution, browser storage, HTML rendering or logging of this frame.
+fn decode_startup(response: &Value) -> Result<Startup> {
+    let body = response["body"].as_str().ok_or(Error::StartupResponse)?;
+    if body.len() > 12 * 1024 * 1024 {
+        return Err(Error::StartupResponse);
+    }
+    let decoded;
+    let bytes = match response["base64Encoded"].as_bool() {
+        Some(true) => {
+            decoded = BASE64_STANDARD
+                .decode(body)
+                .map_err(|_| Error::StartupResponse)?;
+            decoded.as_slice()
+        }
+        Some(false) => body.as_bytes(),
+        None => return Err(Error::StartupResponse),
+    };
+    let data: Value = serde_json::from_slice(bytes).map_err(|_| Error::StartupResponse)?;
+    let startup = wire::startup(&data)?;
+    let page = startup.bundled.as_ref().ok_or(Error::InboxResponse)?;
+    if page.rows.len() > 25 {
+        return Err(Error::InboxResponse);
+    }
+    Ok(startup)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_body_must_be_json_with_a_bounded_inbox() {
+        let mut data = crate::tests::bundled();
+        let body = BASE64_STANDARD.encode(data.to_string());
+        let decoded = decode_startup(&json!({"body":body, "base64Encoded":true})).unwrap();
+        assert_eq!(decoded.bundled.unwrap().rows.len(), 2);
+        for text in ["not JSON", "<script>throw Error()</script>", "{}"] {
+            assert!(decode_startup(&json!({"body":text,"base64Encoded":false})).is_err());
+        }
+        let rows = &mut data["findConversation"]["Body"]["Conversations"];
+        let first = rows[0].clone();
+        *rows = json!(vec![first; 26]);
+        data["findConversation"]["Body"]["TotalConversationsInView"] = json!(26);
+        assert!(matches!(
+            decode_startup(&json!({"body":data.to_string(),"base64Encoded":false})),
+            Err(Error::InboxResponse)
+        ));
+    }
 
     #[test]
     fn denial_expiry_and_transient_errors_are_distinct() {
@@ -467,3 +599,7 @@ mod tests {
         Profile::at(&root).unwrap().remove().unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "boot_test.rs"]
+mod boot_test;

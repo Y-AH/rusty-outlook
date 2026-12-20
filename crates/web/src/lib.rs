@@ -11,6 +11,17 @@ use outlook_core::{
     AccountId, Change, ConversationId, FolderId, FolderUpdate, ItemId, Mailbox, MailboxId, Position,
 };
 
+/// The failed check only. Never include browser-provided values.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StartupCheck {
+    MethodOrBody,
+    Endpoint,
+    Action,
+    Count,
+    FolderSettings,
+    MessageSettings,
+}
+
 /// Only fixed diagnostics cross the service boundary. Browser errors can
 /// contain URLs, headers, authentication responses or entire messages.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,6 +34,7 @@ pub enum Error {
     LoginDestination,
     OutlookDestination,
     ExtraPage,
+    StartupRequest(StartupCheck),
     StartupResponse,
     StartupUnauthorized,
     StartupExpired,
@@ -55,12 +67,40 @@ struct Identity {
 pub struct Inbox {
     pub address: String,
     pub mail: Mailbox,
+    pub previews_only: bool,
 }
 
 struct Startup {
     identity: Identity,
     folders: Vec<FolderUpdate>,
     inbox: FolderId,
+    bundled: Option<Page>,
+}
+
+impl Startup {
+    fn into_inbox(self) -> Result<(Identity, Inbox)> {
+        let mut mail = Mailbox::new(self.identity.account.clone(), self.identity.mailbox.clone());
+        for folder in self.folders {
+            mail.merge_folder(folder);
+        }
+        if !mail.select_folder(&self.inbox) {
+            return Err(Error::Identity);
+        }
+        let previews_only = self.bundled.is_some();
+        if let Some(page) = self.bundled {
+            // A startup view can be filtered. Never use its cursor for All.
+            mail.replace_page(page.rows, None);
+        }
+        let address = self.identity.address.clone();
+        Ok((
+            self.identity,
+            Inbox {
+                address,
+                mail,
+                previews_only,
+            },
+        ))
+    }
 }
 
 use outlook_core::{Messages, Page};
@@ -69,8 +109,8 @@ use serde_json::Value;
 use wire::Read;
 
 trait Transport {
-    fn startup(&mut self) -> Result<Value> {
-        self.read(Read::Startup)
+    fn startup(&mut self) -> Result<Startup> {
+        wire::startup(&self.read(Read::Startup)?)
     }
 
     fn read(&mut self, read: Read<'_>) -> Result<Value>;
@@ -83,42 +123,43 @@ struct Service<T> {
 
 impl<T: Transport> Service<T> {
     fn connect(mut transport: T) -> Result<(Self, Inbox)> {
-        let Startup {
-            identity,
-            folders,
-            inbox,
-        } = transport
-            .startup()
-            .and_then(|v| wire::startup(&v))
-            .map_err(|e| {
-                if e == Error::Protocol {
-                    Error::StartupResponse
-                } else {
-                    e
-                }
-            })?;
-        let mut mail = Mailbox::new(identity.account.clone(), identity.mailbox.clone());
-        for folder in folders {
-            mail.merge_folder(folder);
-        }
-        if !mail.select_folder(&inbox) {
-            return Err(Error::Protocol);
-        }
-        let address = identity.address.clone();
+        let startup = transport.startup().map_err(|e| {
+            if e == Error::Protocol {
+                Error::StartupResponse
+            } else {
+                e
+            }
+        })?;
+        let folder = startup.inbox.clone();
+        let (identity, mut inbox) = startup.into_inbox()?;
         let mut service = Self {
             transport,
             identity,
         };
-        let request = mail.next_page().ok_or(Error::Protocol)?;
+        if inbox.previews_only {
+            // Identity, folder and rows were validated in one response.
+            return Ok((service, inbox));
+        }
+        let request = inbox.mail.next_page().ok_or(Error::Protocol)?;
         let page = service
-            .page(&inbox, &Position::Offset(0))
+            .page(&folder, &Position::Offset(0))
             .map_err(|e| match e {
                 Error::Protocol => Error::InboxResponse,
                 Error::Expired => Error::InboxUnauthorized,
                 _ => e,
             })?;
-        mail.merge_page(&request, page.rows, page.next);
-        Ok((service, Inbox { address, mail }))
+        inbox.mail.merge_page(&request, page.rows, page.next);
+        Ok((service, inbox))
+    }
+
+    fn checked_snapshot(&self, startup: Startup) -> Result<Mailbox> {
+        if startup.identity != self.identity {
+            return Err(Error::Identity);
+        }
+        if startup.bundled.is_none() {
+            return Err(Error::StartupResponse);
+        }
+        Ok(startup.into_inbox()?.1.mail)
     }
 
     // A successful HTTP response or a tab on an Outlook origin is insufficient
@@ -205,22 +246,50 @@ impl<T: Transport> Service<T> {
 mod tests;
 
 /// Blocking session. Run on a dedicated worker and cancel before joining it.
-pub struct Session(Service<browser::Browser>);
+pub struct Session {
+    service: Service<browser::Browser>,
+    previews_only: bool,
+}
 
 impl Session {
     pub fn connect(
         cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<(Self, Inbox)> {
         let (service, inbox) = Service::connect(browser::Browser::open(cancelled)?)?;
-        Ok((Self(service), inbox))
+        Ok((
+            Self {
+                service,
+                previews_only: inbox.previews_only,
+            },
+            inbox,
+        ))
+    }
+
+    pub fn previews_only(&self) -> bool {
+        self.previews_only
+    }
+
+    fn full_reader(&mut self) -> Result<&mut Service<browser::Browser>> {
+        if self.previews_only {
+            return Err(Error::Protocol);
+        }
+        Ok(&mut self.service)
+    }
+
+    pub fn refresh_previews(&mut self) -> Result<Mailbox> {
+        if !self.previews_only() {
+            return Err(Error::Protocol);
+        }
+        let data = self.service.transport.recheck()?;
+        self.service.checked_snapshot(data)
     }
 
     pub fn page(&mut self, folder: &FolderId, position: &Position) -> Result<Page> {
-        self.0.page(folder, position)
+        self.full_reader()?.page(folder, position)
     }
 
     pub fn folders(&mut self) -> Result<Vec<FolderUpdate>> {
-        self.0.folders()
+        self.full_reader()?.folders()
     }
 
     pub fn thread(
@@ -229,15 +298,19 @@ impl Session {
         state: Option<&str>,
         cached: &[ItemId],
     ) -> Result<Messages> {
-        self.0.thread(id, state, cached)
+        self.full_reader()?.thread(id, state, cached)
     }
 
     pub fn verify(&mut self) -> Result<()> {
-        self.0.verify()
+        if self.previews_only() {
+            self.refresh_previews().map(drop)
+        } else {
+            self.service.verify()
+        }
     }
 
     pub fn check(&mut self) -> Result<()> {
-        self.0.transport.alive()
+        self.service.transport.alive()
     }
 }
 

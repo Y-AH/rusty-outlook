@@ -17,6 +17,8 @@ pub(super) enum Read<'a> {
     Items(&'a [ItemId]),
 }
 
+mod bootstrap;
+
 impl Read<'_> {
     pub(super) fn request(&self) -> Value {
         let (action, version, body) = match self {
@@ -122,10 +124,14 @@ fn paging(position: &Position) -> Value {
 fn sort(prefix: &str) -> Vec<Value> {
     ["LastDeliveryOrRenewTime", "LastDeliveryTime"]
         .map(|field| {
-            json!({
-                "__type":"SortResults:#Exchange","Order":"Descending",
+            let mut result = json!({
+                "Order":"Descending",
                 "Path":{"__type":"PropertyUri:#Exchange","FieldURI":format!("{prefix}{field}")}
-            })
+            });
+            if prefix == "Conversation" {
+                result["__type"] = json!("SortResults:#Exchange");
+            }
+            result
         })
         .into()
 }
@@ -256,6 +262,10 @@ pub(super) fn startup(data: &Value) -> Result<Startup> {
     Ok(Startup {
         identity,
         folders,
+        bundled: data
+            .get("findConversation")
+            .map(|v| page(v, &inbox))
+            .transpose()?,
         inbox,
     })
 }

@@ -81,7 +81,7 @@ impl Pipe {
             #[cfg(test)]
             command.args([
                 "--password-store=basic",
-                "--host-resolver-rules=MAP * ~NOTFOUND",
+                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
             ]);
         }
         let child = command

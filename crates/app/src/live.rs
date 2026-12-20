@@ -8,7 +8,7 @@ use crate::{
 use outlook_core::{
     Change, ConversationId, FolderId, FolderUpdate, Mailbox, Page, PageOutcome, Position,
 };
-use outlook_web::{Error, Session, State};
+use outlook_web::{Error, Session, StartupCheck, State};
 use std::{
     sync::{
         Arc,
@@ -489,6 +489,16 @@ pub fn description(state: State) -> &'static str {
             Error::LoginDestination => "Sign-in stopped at an unsupported login destination.",
             Error::OutlookDestination => "Sign-in returned to an unsupported Outlook page.",
             Error::ExtraPage => "Sign-in opened a second browser page. The managed session closed.",
+            Error::StartupRequest(check) => match check {
+                StartupCheck::MethodOrBody => "Startup blocked. Unexpected request method or body.",
+                StartupCheck::Endpoint => "Startup blocked. Unexpected service URL or parameters.",
+                StartupCheck::Action => "Startup blocked. Unexpected mailbox action.",
+                StartupCheck::Count => "Startup blocked. Unsupported number of messages.",
+                StartupCheck::FolderSettings => "Startup blocked. Unsupported folder settings.",
+                StartupCheck::MessageSettings => {
+                    "Startup blocked. Unsupported Inbox view settings."
+                }
+            },
             Error::StartupUnauthorized => {
                 "Outlook rejected the reader’s mailbox request (HTTP 401)."
             }
