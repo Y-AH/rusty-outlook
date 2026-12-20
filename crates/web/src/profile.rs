@@ -58,16 +58,21 @@ impl Profile {
     }
 
     pub fn ensure_idle(&self) -> Result<()> {
-        // Never delete a replacement directory after shutdown.
-        let meta = self.path.symlink_metadata().map_err(|_| Error::Profile)?;
-        let original = self.directory.metadata().map_err(|_| Error::Profile)?;
-        if !meta.is_dir()
-            || (meta.dev(), meta.ino()) != (original.dev(), original.ino())
-            || !self
-                .path
-                .join(MARKER)
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_file())
+        // A moved profile under a different parent would no longer be
+        // protected by our directory lock, even if its own inode matched.
+        let root = self.path.parent().ok_or(Error::Profile)?;
+        for (path, handle) in [(root, &self.lock), (self.path.as_path(), &self.directory)] {
+            let meta = checked_dir(path)?;
+            let original = handle.metadata().map_err(|_| Error::Profile)?;
+            if (meta.dev(), meta.ino()) != (original.dev(), original.ino()) {
+                return Err(Error::Profile);
+            }
+        }
+        if !self
+            .path
+            .join(MARKER)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
         {
             return Err(Error::Profile);
         }
@@ -99,6 +104,10 @@ fn private_dir(path: &Path) -> Result<()> {
         .recursive(true)
         .create(path)
         .map_err(|_| Error::Profile)?;
+    checked_dir(path).map(drop)
+}
+
+fn checked_dir(path: &Path) -> Result<fs::Metadata> {
     let meta = path.symlink_metadata().map_err(|_| Error::Profile)?;
     if !meta.is_dir()
         || meta.uid() != rustix::process::geteuid().as_raw()
@@ -106,7 +115,7 @@ fn private_dir(path: &Path) -> Result<()> {
     {
         return Err(Error::Profile);
     }
-    Ok(())
+    Ok(meta)
 }
 
 #[cfg(test)]
@@ -134,6 +143,22 @@ mod tests {
         fs::remove_file(lock).unwrap();
         Profile::at(&root).unwrap().remove().unwrap();
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn replacement_lock_root_or_changed_permissions_prevent_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("app");
+        let profile = Profile::at(&root).unwrap();
+        fs::set_permissions(&profile.path, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(profile.ensure_idle().is_err());
+        fs::set_permissions(&profile.path, fs::Permissions::from_mode(0o700)).unwrap();
+        let old = temp.path().join("previous");
+        fs::rename(&root, &old).unwrap();
+        private_dir(&root).unwrap();
+        fs::rename(old.join("chromium"), &profile.path).unwrap();
+        assert!(profile.remove().is_err());
+        assert!(root.join("chromium").join(MARKER).is_file());
     }
 
     #[test]

@@ -159,6 +159,11 @@ impl Pipe {
             self.socket.consume(used + usize::from(end.is_some()));
             if end.is_some() {
                 let event: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Browser)?;
+                if event["method"] == "Target.targetDestroyed"
+                    && event["params"]["targetId"].as_str() == self.page.as_deref()
+                {
+                    return Err(Error::Browser);
+                }
                 if (event["method"] == "Target.targetCreated"
                     || (event["method"] == "Target.attachedToTarget"
                         && event["params"]["waitingForDebugger"] == true))
@@ -182,9 +187,17 @@ impl Pipe {
 
     pub fn call(&mut self, session: Option<&str>, method: &str, params: Value) -> Result<Value> {
         let id = self.send(session, method, params)?;
-        let deadline = Instant::now() + Duration::from_secs(30);
+        self.reply(id, Instant::now() + Duration::from_secs(30))
+    }
+
+    fn reply(&mut self, id: u64, deadline: Instant) -> Result<Value> {
         loop {
-            let mut event = self.next(deadline)?;
+            // A timed-out command may still have a response in flight. Do
+            // not retry on this pipe as if the fetch itself had failed.
+            let mut event = self.next(deadline).map_err(|e| match e {
+                Error::Offline => Error::Browser,
+                other => other,
+            })?;
             // An unexpected reload must not hang behind an unanswered
             // Fetch pause, nor replace the parked document.
             if event["method"] == "Fetch.requestPaused" {
@@ -211,5 +224,51 @@ impl Drop for Pipe {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_or_late_commands_are_terminal_and_release_the_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("test");
+        for frame in [
+            "",  // timeout before the first byte
+            "{", // timeout in a partial reply
+            r#"{"method":"Target.targetDestroyed","params":{"targetId":"main"}}"#,
+            r#"{"method":"Inspector.targetCrashed"}"#,
+            "EOF",
+        ] {
+            let (socket, mut peer) = UnixStream::pair().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_millis(10)))
+                .unwrap();
+            let mut pipe = Pipe {
+                child: Command::new("/usr/bin/true").spawn().unwrap(),
+                socket: BufReader::new(socket),
+                cancelled: Arc::new(AtomicBool::new(false)),
+                serial: 0,
+                page: Some("main".into()),
+                _profile: Profile::at(&root).unwrap(),
+            };
+            if frame == "EOF" {
+                drop(peer);
+            } else {
+                peer.write_all(frame.as_bytes()).unwrap();
+                if frame.ends_with('}') {
+                    peer.write_all(b"\0").unwrap();
+                }
+            }
+            assert!(Profile::at(&root).is_err());
+            assert_eq!(
+                pipe.reply(1, Instant::now() + Duration::from_millis(60)),
+                Err(Error::Browser)
+            );
+            drop(pipe);
+            Profile::at(&root).unwrap().ensure_idle().unwrap();
+        }
     }
 }

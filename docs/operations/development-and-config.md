@@ -72,7 +72,10 @@ or `$HOME/.local/share/rusty-outlook/chromium` when the data home is unset
 or relative. Keep the data home outside the checkout. The parent and profile
 directories are private. The parent is locked while in use. Unmarked existing
 profiles, symlinks, broad permissions and surviving Chromium singleton locks
-are rejected. Closing retains the browser's own state. Local sign-out removes
+are rejected. Revalidate the lock directory and the profile against both
+open handles and private permissions before launch or removal. A lost target
+or interrupted pipe is terminal. Leave surviving locks in place.
+Closing retains the browser's own state. Local sign-out removes
 the marked profile after shutdown. No real mail is intentionally cached.
 
 The isolated service uses a 20-second fetch timeout. The browser startup
