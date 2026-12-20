@@ -34,6 +34,7 @@ fn row(
 
 fn message(id: &str, folder: &str, sender: &str, text: &str) -> ItemUpdate {
     ItemUpdate {
+        received_at: None,
         id: id.parse().unwrap(),
         folder: Some(folder.parse().unwrap()),
         sender: Some(sender.into()),
@@ -278,15 +279,28 @@ pub fn archive_page(position: &Position) -> Option<Page> {
 
 fn load_threads(mail: &mut Mailbox) {
     let thread = mail.thread_mut(DESIGN.parse().unwrap());
-    thread.merge([
-        Ok(message("d1", "inbox", "Maya Chen",
-            "Hi Alex,\n\nI moved the map closer to the entrance. The blue path now leads straight to the courtyard, with a stop at the information desk.\n\nCould you check the new route before our review at two?\n\nThanks,\nMaya")),
-        Ok(message("d2", "sent", "You",
-            "Can we make the courtyard easier to find? A few visitors missed the turn during yesterday’s walkthrough.")),
-    ]);
+    let reply = "Hi Alex,\r\n\r\nI moved the map closer to the entrance. The blue path now leads straight to the courtyard, with a stop at the information desk.\r\n\r\nCould you check the new route before our review at two?\r\n\r\nThanks,\r\nMaya";
+    let question = "Can we make the courtyard easier to find? A few visitors missed the turn during yesterday’s walkthrough.";
+    let mut latest = message("d1", "inbox", "Maya Chen", reply);
+    latest.received_at = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(11 * 3600 + 42 * 60));
+    latest.normalized_body = Change::Set(Body::Text(format!(
+        "{reply}\r\n\r\nEarlier message from Alex\r\n> {question}"
+    )));
+    let mut original = message("d2", "sent", "You", question);
+    original.received_at = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(10 * 3600 + 20 * 60));
+    thread.merge([Ok(latest), Ok(original)]);
+    for (id, parent) in [("d1", Some("d2")), ("d2", None)] {
+        thread.merge_node(outlook_core::ConversationNode {
+            message: format!("<{id}>").parse().unwrap(),
+            parent: parent.map(|p| format!("<{p}>").parse().unwrap()),
+            root: Some(parent.is_none()),
+            items: vec![id.parse().unwrap()],
+        });
+    }
     // A later response updates the preview without supplying a body.
     thread.merge([Ok(ItemUpdate {
         id: "d1".parse().unwrap(),
+        received_at: None,
         folder: None,
         sender: None,
         preview: Some("I moved the map closer to the entrance.".into()),
@@ -320,6 +334,7 @@ fn load_threads(mail: &mut Mailbox) {
     ]);
     let invitation = ItemUpdate {
         id: "g1".parse().unwrap(),
+        received_at: None,
         folder: Some("inbox".parse().unwrap()),
         sender: Some("North Gallery".into()),
         preview: Some("Join us on Friday for the opening of Tidal Forms.".into()),

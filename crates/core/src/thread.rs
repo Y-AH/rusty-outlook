@@ -1,4 +1,5 @@
 use crate::{Change, FolderId, InternetMessageId, ItemId};
+use std::time::SystemTime;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Body {
@@ -21,6 +22,7 @@ pub struct ItemUpdate {
     pub id: ItemId,
     pub folder: Option<FolderId>,
     pub sender: Option<String>,
+    pub received_at: Option<SystemTime>,
     pub preview: Option<String>,
     pub unique_body: Change<Body>,
     pub normalized_body: Change<Body>,
@@ -31,6 +33,7 @@ pub struct Item {
     pub id: ItemId,
     pub folder: Option<FolderId>,
     pub sender: Option<String>,
+    pub received_at: Option<SystemTime>,
     pub preview: Option<String>,
     unique_body: Option<Body>,
     normalized_body: Option<Body>,
@@ -43,6 +46,19 @@ impl Item {
     pub fn normalized_body(&self) -> Option<&Body> {
         self.normalized_body.as_ref()
     }
+    /// The provider may include quoted history in the normalized version.
+    /// Offer it only when it adds a distinct, inert representation.
+    pub fn alternate_text(&self) -> Option<&str> {
+        match (self.reading_text(), &self.normalized_body) {
+            (ReadingText::Unique(unique), Some(Body::Text(text)))
+                if !text.trim().is_empty() && text.trim() != unique.trim() =>
+            {
+                Some(text)
+            }
+            _ => None,
+        }
+    }
+
     pub fn reading_text(&self) -> ReadingText<'_> {
         match (&self.unique_body, &self.normalized_body, &self.preview) {
             (Some(Body::Text(text)), _, _) if !text.trim().is_empty() => ReadingText::Unique(text),
@@ -97,6 +113,22 @@ impl Thread {
         }
     }
 
+    pub fn parent_item(&self, id: &ItemId) -> Option<&Item> {
+        let node = self.nodes.iter().find(|n| n.items.contains(id))?;
+        let parent = node.parent.as_ref()?;
+        if parent == &node.message || node.root == Some(true) {
+            return None;
+        }
+        let copies = &self.nodes.iter().find(|n| &n.message == parent)?.items;
+        self.items.iter().find(|i| copies.contains(&i.id))
+    }
+
+    pub(crate) fn order_by_delivery(&mut self) {
+        if self.items.iter().all(|i| i.received_at.is_some()) {
+            self.items.sort_by_key(|i| std::cmp::Reverse(i.received_at));
+        }
+    }
+
     pub fn items(&self) -> &[Item] {
         &self.items
     }
@@ -128,6 +160,7 @@ impl Thread {
                             id: update.id,
                             folder: None,
                             sender: None,
+                            received_at: None,
                             preview: None,
                             unique_body: None,
                             normalized_body: None,
@@ -135,6 +168,9 @@ impl Thread {
                     };
                     if let Some(folder) = update.folder {
                         item.folder = Some(folder);
+                    }
+                    if let Some(time) = update.received_at {
+                        item.received_at = Some(time);
                     }
                     if let Some(sender) = update.sender {
                         item.sender = Some(sender);

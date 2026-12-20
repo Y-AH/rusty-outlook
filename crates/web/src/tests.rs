@@ -41,7 +41,7 @@ pub(super) fn thread() -> Value {
     single(
         json!({"Conversation":{"ConversationId":{"Id":"Ab"},"TotalConversationNodesCount":3,
         "ConversationNodes":[{"InternetMessageId":"<synthetic>","ParentInternetMessageId":"<parent>","IsRootNode":false,"Items":[
-          {"__type":"Message:#Exchange","ItemId":{"Id":"one"},"ParentFolderId":{"Id":"S"},
+          {"__type":"Message:#Exchange","ItemId":{"Id":"one"},"ParentFolderId":{"Id":"S"},"DateTimeReceived":"2026-12-11T09:00:01+03:00",
            "UniqueBody":{"BodyType":"Text","Value":"https://track.invalid/link"}},
           {"__type":"MeetingRequest:#Exchange","ItemId":{"Id":"two"}},
           {"__type":"Message:#Exchange","ItemId":{"Id":"three"},"Preview":"Safe",
@@ -139,6 +139,10 @@ fn opening_mail_only_reads_and_preserves_folder_state() {
         ReadingText::Unique("https://track.invalid/link")
     );
     assert_eq!(items[0].folder.as_ref().unwrap().as_str(), "S");
+    assert_eq!(
+        items[0].received_at,
+        Some(mail.active_folder().unwrap().rows()[0].received_at)
+    );
     assert_eq!(items[1].reading_text(), ReadingText::Preview("Safe"));
     let inbox = mail.active_folder().unwrap();
     assert_eq!(inbox.unread, Some(3));
@@ -683,6 +687,8 @@ fn changed_node_only_preserves_parent_text_and_advances_sync() {
         previous.apply(service.thread(&id, previous, || true).unwrap());
         assert_eq!(previous.sync_state.as_deref(), Some(state));
         assert_eq!(previous.nodes().len(), 2);
+        let parent = previous.parent_item(&previous.items()[0].id).unwrap();
+        assert_eq!(parent.reading_text(), ReadingText::Unique("Parent"));
         assert_eq!(
             previous.items()[0].reading_text(),
             ReadingText::Unique("Reply")

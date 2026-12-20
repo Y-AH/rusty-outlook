@@ -52,7 +52,7 @@ async function (request) {
         "LastSender","Mailbox","Name","EmailAddress","UniqueSenders","Preview",
         "HasAttachments","ConversationNodes","TotalConversationNodesCount",
         "InternetMessageId","ParentInternetMessageId","IsRootNode",
-        "SyncState","__type","ItemId","Id","From","Sender","UniqueBody",
+        "SyncState","__type","ItemId","Id","From","Sender","DateTimeReceived","UniqueBody",
         "NormalizedBody","BodyType","Value","IsTruncated","IsRightsManaged"
     ]);
     const projected = JSON.stringify(data, function (key, value) {

@@ -4,6 +4,7 @@ fn update(id: &str) -> ItemUpdate {
     ItemUpdate {
         id: id.parse().unwrap(),
         folder: None,
+        received_at: None,
         sender: None,
         preview: None,
         unique_body: Change::Omitted,
@@ -115,4 +116,55 @@ fn blank_text_and_html_do_not_mask_readable_text_or_count_as_cached_bodies() {
         ..update("one")
     })]);
     assert_eq!(t.items()[0].reading_text(), ReadingText::Normalized("Full"));
+}
+
+#[test]
+fn only_distinct_normalized_plain_text_can_be_expanded() {
+    let mut thread = Thread::default();
+    for (body, expected) in [
+        (Body::Html("<script>throw 1</script>".into()), None),
+        (Body::Text(" Reply\n".into()), None),
+        (
+            Body::Text("Reply\n> Original".into()),
+            Some("Reply\n> Original"),
+        ),
+    ] {
+        thread.merge([Ok(ItemUpdate {
+            unique_body: Change::Set(Body::Text("Reply".into())),
+            normalized_body: Change::Set(body),
+            ..update("a")
+        })]);
+        assert_eq!(
+            thread.items()[0].reading_text(),
+            ReadingText::Unique("Reply")
+        );
+        assert_eq!(thread.items()[0].alternate_text(), expected);
+    }
+}
+
+#[test]
+fn new_arrivals_sort_by_delivery_when_all_times_are_known() {
+    let mut thread = Thread::default();
+    for (id, time) in [("old", 1), ("new", 3), ("middle", 2)] {
+        thread.apply(outlook_core::Messages {
+            items: vec![ItemUpdate {
+                received_at: Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(time)),
+                ..update(id)
+            }],
+            ..Default::default()
+        });
+    }
+    thread.apply_items(outlook_core::Messages {
+        items: vec![update("new")],
+        ..Default::default()
+    });
+    assert_eq!(
+        thread
+            .items()
+            .iter()
+            .map(|i| i.id.as_str())
+            .collect::<Vec<_>>(),
+        ["new", "middle", "old"]
+    );
+    assert!(thread.items()[0].received_at.is_some());
 }

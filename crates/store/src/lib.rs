@@ -32,6 +32,10 @@ CREATE TABLE nodes (
 );
 PRAGMA user_version=3;";
 
+const V4: &str = "
+ALTER TABLE items ADD COLUMN received INTEGER;
+PRAGMA user_version=4;";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum View {
     All,
@@ -124,7 +128,10 @@ impl Store {
         if version < 3 {
             tx.execute_batch(V3)?;
         }
-        if version > 3 {
+        if version < 4 {
+            tx.execute_batch(V4)?;
+        }
+        if version > 4 {
             return Err(Error::InvalidQuery);
         }
         tx.commit()?;
@@ -226,14 +233,15 @@ impl Store {
             }
             for i in t.items() {
                 tx.execute(
-                    "INSERT INTO items VALUES(?,?,?,?,?,?)",
+                    "INSERT INTO items VALUES(?,?,?,?,?,?,?)",
                     params![
                         scope,
                         cid,
                         i.id.as_str(),
                         i.folder.as_ref().map(|p| p.as_str()),
                         i.sender,
-                        i.preview
+                        i.preview,
+                        i.received_at.map(timestamp).transpose()?
                     ],
                 )?;
                 for (slot, body) in [
@@ -336,7 +344,7 @@ fn load_threads(db: &Connection, scope: i64, mail: &mut Mailbox) -> Result<()> {
     let mut threads = db.prepare(
         "SELECT conversation,unsupported,truncated,sync_state FROM threads WHERE scope=?",
     )?;
-    let mut items=db.prepare("SELECT item,folder,sender,preview FROM items WHERE scope=? AND conversation=? ORDER BY rowid")?;
+    let mut items=db.prepare("SELECT item,folder,sender,preview,received FROM items WHERE scope=? AND conversation=? ORDER BY rowid")?;
     let mut bodies=db.prepare("SELECT representation,format,content FROM bodies WHERE scope=? AND conversation=? AND item=?")?;
     let mut failures =
         db.prepare("SELECT item FROM failures WHERE scope=? AND conversation=? ORDER BY rowid")?;
@@ -369,6 +377,7 @@ fn load_threads(db: &Connection, scope: i64, mail: &mut Mailbox) -> Result<()> {
                 folder: i.get::<_, Option<String>>(1)?.map(parse).transpose()?,
                 sender: i.get(2)?,
                 preview: i.get(3)?,
+                received_at: i.get::<_, Option<u64>>(4)?.map(time),
                 unique_body: Change::Omitted,
                 normalized_body: Change::Omitted,
             };

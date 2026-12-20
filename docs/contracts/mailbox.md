@@ -31,7 +31,11 @@ An omitted body, a supplied value and a removal are distinct
 for each representation. The wire signals for removal remain an
 [open question](../open-questions.md). Read the unique plain text first, then
 normalized plain text, then a labeled preview. Otherwise report unavailable
-text. [Remote content is blocked](../adr/0003-remote-content.md).
+text. When the normalized plain text differs, H toggles that local version
+and the unique text, without requesting anything. Show an available parent
+sender, folder and UTC item delivery time. A metadata-only reply preserves
+the prior time. Order messages newest first when all have times. Otherwise
+retain their merge order. [Remote content is blocked](../adr/0003-remote-content.md).
 
 The [page tests](../../crates/core/tests/mailbox.rs),
 [item tests](../../crates/core/tests/thread.rs) and

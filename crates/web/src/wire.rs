@@ -466,6 +466,10 @@ fn append_item(messages: &mut Messages, item: &Value, requested: &ConversationId
         } else {
             Some(id(&item["ParentFolderId"])?)
         },
+        received_at: item["DateTimeReceived"]
+            .as_str()
+            .and_then(|s| s.parse::<Timestamp>().ok())
+            .map(Into::into),
         sender: sender(&item["From"]).or_else(|| sender(&item["Sender"])),
         preview: item["Preview"].as_str().map(String::from),
         unique_body: text(&item["UniqueBody"]),

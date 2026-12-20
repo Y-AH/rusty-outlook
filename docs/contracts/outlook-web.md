@@ -31,8 +31,9 @@ A rejected sync state can trigger one full thread read. Deletion signals,
 condition expiry codes, reduced text shapes, the Inbox parent as count root
 and live limits still need evidence. Browser projection drops non-text body
 values before transfer. A metadata-only success keeps a preview and a retry for that ID.
-A superseded selection stops before the next batch. Count previously known
-nodes in a delta only when Internet message IDs allow correlation.
+A superseded selection stops before the next batch. Accept the optional
+DateTimeReceived timestamp when parseable. Keep it distinct from the list's
+LastDeliveryTime. Count previously known nodes in a delta only when Internet message IDs allow correlation.
 
 The isolated projection conservatively withholds items flagged as rights
 managed, encrypted, restricted or carrying license data. Remove any matching

@@ -49,6 +49,7 @@ impl Thread {
                 .chain(messages.failed.into_iter().map(Err)),
         );
         self.withhold(&messages.withheld);
+        self.order_by_delivery();
     }
     pub fn cached_bodies(&self) -> Vec<ItemId> {
         self.items()

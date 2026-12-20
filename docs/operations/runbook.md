@@ -19,7 +19,9 @@ Read    Lunch plans
    session. The Inbox should have six rows, including one **Lunch plans** row.
 2. Open **Design review**. Check for the Inbox and Sent Items messages. Use
    **Page Down** and **Page Up** in a short window. The Inbox badge stays at
-   three and the row keeps its unread dot.
+   three and the row keeps its unread dot. Verify the reply label and
+   UTC times. Press **H** for the normalized version with quoted history
+   and again to return to the unique text.
 3. Use **↓** to open **Lunch plans**. It appears read in Inbox. Press **→**
    to select Studio, where the same conversation appears unread. Use **←**
    to return to Inbox.

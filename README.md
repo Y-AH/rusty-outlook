@@ -25,7 +25,8 @@ cargo run --locked --features desktop -- --demo
 
 Click a folder or conversation, or use **← / →** for folders and **↑ / ↓**
 for conversations. Use **Page Up / Page Down** to scroll the thread.
-Try **Lunch plans** in Inbox and Studio to compare the unread indicators.
+In **Design review**, press **H** to toggle quoted history when both
+plain-text versions are available. Try **Lunch plans** in Inbox and Studio to compare the unread indicators.
 
 For the terminal demo, run without the desktop feature.
 
