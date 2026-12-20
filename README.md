@@ -66,11 +66,18 @@ Reproduce the error screen offline with
 The reader checks primary account and folder identity before displaying
 mail. Verify the account shown below the list.
 
-- **Inbox previews only** shows the initial Inbox page and folder counts.
-  Selecting a row shows its existing preview locally. **F5** refreshes the
-  page. Try this offline with `cargo run --locked --features desktop -- --demo previews`.
-- If independent reads are authorized, select a conversation to request
-  its plain text. **Load more** requests another page.
+- **Inbox previews only** starts with the initial Inbox and folder counts.
+  Selection stays local. **F5** refreshes the page. To test an independent
+  read on a controlled message, select it and press **Enter**. **F8**
+  separately tries the All Inbox from the beginning. A first refusal can
+  leave previews available after the account is reverified.
+- After a verified independent Inbox read, select other folders or use
+  **Load more**. Selecting an uncached conversation requests plain text
+  if the operation is available. Press **Enter** to retry a missing item.
+- Rehearse the separate checks offline with
+  `cargo run --locked --features desktop -- --demo guarded` for success or
+  `cargo run --locked --features desktop -- --demo previews` for refusal.
+  See [ADR 0007](docs/adr/0007-independent-read-checks.md) for the limits.
 
 Times are UTC. Closing the reader retains browser
 state for a possible restart. **Sign out locally** removes only Rusty

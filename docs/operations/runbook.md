@@ -101,13 +101,18 @@ account owner handles interactive sign-in. Stop on a policy refusal.
    verify the initial rows, counts and plain previews. Press **F5** once and
    compare the account and selection. Leave the window open for the two-minute
    identity check. Stop on a new login requirement or unexpected account.
-   Skip paging and full thread checks in this mode. Continue with steps 5
-   and 6 when testing restart and local sign-out is intended.
-
-   In the independent reader, check **Load more** for a single boundary row.
-   Switch folders during a request.
-   Press **F5** to check hierarchy and sparse count refreshes.
-4. Open the unread conversation. Verify the body or labeled fallback, sender,
+   For a preview-only check, stop here. Closing the reader retains the
+   managed profile. Perform restart or sign-out only when separately intended.
+4. For the independent read check, select the controlled unread conversation.
+   In the startup list press **Enter** once. A verified conversation can
+   still lack body text. Check **Conversation read verified** separately
+   from **Item body read verified**. The latter requires a missing body
+   and a successful GetItem. If a read is unavailable, leave it disabled.
+   **F8** independently tries the first All Inbox page. Only after
+   **Independent Inbox read**, check **Load more**, switch folders during
+   a request and press **F5** for hierarchy and count refresh. Selecting an
+   uncached row in this list can initiate a thread request.
+   Verify the body or labeled fallback, sender,
    folder, unchanged count and row indicator. Independently compare server
    unread state, absence of receipts and test-host traffic. Use only controlled
    test items. Refresh the selected thread again and check for lost bodies.
@@ -173,7 +178,8 @@ keyring prompt. The visible live launch retains its normal credential store.
 The first test supplies a local bootstrap on the alternate Outlook origin, blocks the
 synthetic startup POST and checks the inert page. It exercises a synthetic
 401 and successful responses for all five reads, the pipe, isolated world,
-response projection, restart and local cleanup. Live authorization remains
+response projection, protected text exclusion, cancellation during an outstanding
+call, restart and local cleanup. Live authorization remains
 an independent check. The second test serves a synthetic response on
 loopback. Both fresh and saved-settings requests reach the web adapter.
 The browser page receives a failed fetch without the response data.
@@ -224,6 +230,7 @@ cargo run --locked --features desktop -- --demo interrupted
 cargo run --locked --features desktop -- --demo expired
 cargo run --locked --features desktop -- --demo unauthorized
 cargo run --locked --features desktop -- --demo previews
+cargo run --locked --features desktop -- --demo guarded
 cargo run --locked --features desktop -- --demo denied
 cargo run --locked --features desktop -- --demo partial
 cargo run --locked --features desktop -- --demo switch
@@ -233,8 +240,12 @@ Switch folders during the slow refresh or press **Esc**. The previous
 response must not change the new selection. Network exhaustion, interruption
 and offline startup leave a readable snapshot. Expiry and denial clear the
 view. Unauthorized simulates startup HTTP 401 before a snapshot is loaded.
-Previews shows only Inbox summaries and folder counts. Change selection,
-press **F5** and check that the preview and selection remain visible.
+Previews shows Inbox summaries and folder counts. Change selection, press
+**Enter** and **F8** to simulate separate refusals. Press **F5** and check
+that selection and the explanation remain visible. In guarded mode, start
+with two summaries. **Enter** opens the selected thread. **F8** replaces
+the page with six rows and enables navigation. Both scenarios leave the
+stored All view unchanged after opening.
 **Retry demo** restores the synthetic reader without any browser.
 Partial opens the failed reply. Switch starts with the second account.
 In-memory offline and interrupted modes use preloaded fixtures.

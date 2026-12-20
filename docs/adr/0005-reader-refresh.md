@@ -30,7 +30,7 @@ read failures can retain a visibly stale snapshot within that session.
 
 Manual refresh and retry keep the schedule predictable. Backoff is bounded
 and cancellable. The next command may wait for an outstanding service call
-or item batch sequence to finish. Never discard a partially consumed pipe
+to finish. Check the request serial again before each item batch. Never discard a partially consumed pipe
 frame and resume parsing it as another response. A cancelled UI update cannot
 undo an already committed transaction. Periodic mailbox polling, large-cache
 performance and multi-writer reconciliation remain outside this design.

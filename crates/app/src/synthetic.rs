@@ -20,6 +20,8 @@ pub enum Scenario {
     #[cfg(feature = "desktop")]
     Previews,
     #[cfg(feature = "desktop")]
+    Guarded,
+    #[cfg(feature = "desktop")]
     Denied,
     #[cfg(feature = "desktop")]
     Partial,
@@ -48,6 +50,8 @@ impl Config {
             "unauthorized" => Scenario::Unauthorized,
             #[cfg(feature = "desktop")]
             "previews" => Scenario::Previews,
+            #[cfg(feature = "desktop")]
+            "guarded" => Scenario::Guarded,
             #[cfg(feature = "desktop")]
             "denied" => Scenario::Denied,
             #[cfg(feature = "desktop")]

@@ -10,7 +10,9 @@ linking its test, observation or accepted ADR and updating the [tracker](tracker
   on an approved test account.
 - Can the browser authorize independent list and thread reads? The
   [verified Inbox](tracker.md#connection-check-on-2026-12-20) used the
-  [bundled page](adr/0006-browser-inbox-previews.md). A possible alternative is
+  [bundled page](adr/0006-browser-inbox-previews.md). Check each
+  [independent read](adr/0007-independent-read-checks.md) separately on a
+  controlled account. A possible alternative is
   [delegated Microsoft Graph access](https://learn.microsoft.com/en-us/graph/auth-v2-user)
   with [Mail.Read](https://learn.microsoft.com/en-us/graph/permissions-reference#mailread).
   This requires an approved app registration, consent and review of ADR 0001.

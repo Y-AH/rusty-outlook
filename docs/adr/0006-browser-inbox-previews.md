@@ -36,6 +36,9 @@ publication. Present the initial page as previews, with folder counts.
 Treat the sort, filter and continuation as specific to startup. Do not
 combine this page with the All view or infer thread access from it.
 
+[ADR 0007](0007-independent-read-checks.md) defines the separate checks
+after an explicit user request. It keeps selection local on this page.
+
 ## Consequences
 
 The adapter transiently handles a larger response than the isolated-world

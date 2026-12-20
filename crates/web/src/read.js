@@ -56,6 +56,7 @@ async function (request) {
         "NormalizedBody","BodyType","Value","IsTruncated","IsRightsManaged"
     ]);
     const projected = JSON.stringify(data, function (key, value) {
+        if (key !== "" && !Array.isArray(this) && !fields.has(key)) return undefined;
         // Forward only identifiers and an exclusion flag for protected mail.
         // Never project license data or attempt decryption.
         if (value?.ItemId && (value.IsRightsManaged || value.IsEncrypted ||
@@ -64,7 +65,7 @@ async function (request) {
             return {__type, ItemId, ConversationId, IsRightsManaged: true};
         }
         if (key === "Value" && this.BodyType !== "Text") return undefined;
-        if (key === "" || Array.isArray(this) || fields.has(key)) return value;
+        return value;
     });
     return {status, data: JSON.parse(projected)};
 }

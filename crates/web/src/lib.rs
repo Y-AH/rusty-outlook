@@ -27,6 +27,8 @@ pub enum StartupCheck {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     Cancelled,
+    ReadUnavailable,
+    RecheckFailed,
     Offline,
     Expired,
     AccessDenied,
@@ -63,6 +65,23 @@ struct Identity {
     account: AccountId,
     mailbox: MailboxId,
     address: String,
+}
+
+/// Evidence for one service operation in this session, never a policy grant.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Access {
+    #[default]
+    Untested,
+    Verified,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Capabilities {
+    pub lists: Access,
+    pub counts: Access,
+    pub threads: Access,
+    pub items: Access,
 }
 
 pub struct Inbox {
@@ -114,12 +133,19 @@ trait Transport {
         wire::startup(&self.read(Read::Startup)?)
     }
 
+    // Unlike initial startup, a recheck must never allow interactive sign-in.
+    fn recheck(&mut self) -> Result<Startup> {
+        wire::startup(&self.read(Read::Startup)?)
+    }
+
     fn read(&mut self, read: Read<'_>) -> Result<Value>;
 }
 
 struct Service<T> {
     transport: T,
     identity: Identity,
+    guarded_inbox: Option<FolderId>,
+    capabilities: Capabilities,
 }
 
 impl<T: Transport> Service<T> {
@@ -136,6 +162,8 @@ impl<T: Transport> Service<T> {
         let mut service = Self {
             transport,
             identity,
+            guarded_inbox: inbox.previews_only.then(|| folder.clone()),
+            capabilities: Capabilities::default(),
         };
         if inbox.previews_only {
             // Identity, folder and rows were validated in one response.
@@ -146,37 +174,84 @@ impl<T: Transport> Service<T> {
             .page(&folder, &Position::Offset(0))
             .map_err(|e| match e {
                 Error::Protocol => Error::InboxResponse,
-                Error::Expired => Error::InboxUnauthorized,
+                Error::Expired | Error::ReadUnavailable => Error::InboxUnauthorized,
                 _ => e,
             })?;
         inbox.mail.merge_page(&request, page.rows, page.next);
         Ok((service, inbox))
     }
 
-    fn checked_snapshot(&self, startup: Startup) -> Result<Mailbox> {
-        if startup.identity != self.identity {
+    fn checked_startup(&mut self) -> Result<Startup> {
+        let startup = if self.guarded_inbox.is_some() {
+            self.transport.recheck()
+        } else {
+            self.transport
+                .read(Read::Startup)
+                .and_then(|value| wire::startup(&value))
+        }
+        .map_err(|e| match e {
+            Error::Offline | Error::Http(429) => Error::RecheckFailed,
+            other => other,
+        })?;
+        if self.identity != startup.identity {
             return Err(Error::Identity);
         }
-        if startup.bundled.is_none() {
-            return Err(Error::StartupResponse);
+        if let Some(folder) = &self.guarded_inbox {
+            if *folder != startup.inbox {
+                return Err(Error::Identity);
+            }
+            if startup.bundled.is_none() {
+                return Err(Error::StartupResponse);
+            }
         }
-        Ok(startup.into_inbox()?.1.mail)
+        Ok(startup)
     }
 
-    // A successful HTTP response or a tab on an Outlook origin is insufficient
-    // evidence of which mailbox is active. Recheck before publishing any read.
     fn verify(&mut self) -> Result<()> {
-        let current = wire::identity(&self.transport.read(Read::Startup)?)?;
-        if self.identity != current {
-            return Err(Error::Identity);
+        self.checked_startup().map(drop)
+    }
+
+    // Only a first HTTP 401 can rule out an optional read without invalidating
+    // an established capability. Recheck identity before keeping any mail.
+    fn optional(&mut self, read: Read<'_>) -> Result<Value> {
+        let connecting = self.guarded_inbox.is_none() && matches!(read, Read::Page(..));
+        let access = match read {
+            Read::Page(..) => &mut self.capabilities.lists,
+            Read::Thread(..) => &mut self.capabilities.threads,
+            Read::Items(..) => &mut self.capabilities.items,
+            Read::Counts(..) => &mut self.capabilities.counts,
+            Read::Startup => return Err(Error::Protocol),
+        };
+        if *access == Access::Unavailable {
+            return Err(Error::ReadUnavailable);
         }
-        Ok(())
+        match self.transport.read(read) {
+            Err(Error::Http(401)) if connecting && *access == Access::Untested => {
+                Err(Error::InboxUnauthorized)
+            }
+            Err(Error::Http(401)) if *access == Access::Untested => {
+                *access = Access::Unavailable;
+                self.verify()?;
+                Err(Error::ReadUnavailable)
+            }
+            Err(Error::Http(401)) => Err(Error::Expired),
+            result => result,
+        }
     }
 
     fn page(&mut self, folder: &FolderId, position: &Position) -> Result<Page> {
-        let data = self.transport.read(Read::Page(folder, position))?;
+        if self.capabilities.lists != Access::Verified
+            && self
+                .guarded_inbox
+                .as_ref()
+                .is_some_and(|inbox| inbox != folder || *position != Position::Offset(0))
+        {
+            return Err(Error::Protocol);
+        }
+        let data = self.optional(Read::Page(folder, position))?;
         let page = wire::page(&data, folder)?;
         self.verify()?;
+        self.capabilities.lists = Access::Verified;
         // All observed condition pages included their boundary. Never
         // append a shifted or uncorrelated page as if no rows were lost.
         if let Position::InstanceKey(key) = position
@@ -188,14 +263,14 @@ impl<T: Transport> Service<T> {
     }
 
     fn folders(&mut self) -> Result<Vec<FolderUpdate>> {
-        let mut startup = wire::startup(&self.transport.read(Read::Startup)?)?;
-        if startup.identity != self.identity {
-            return Err(Error::Identity);
-        }
-        if let Change::Set(parent) = &startup.folders[0].parent {
-            let data = self
-                .transport
-                .read(Read::Counts(parent, startup.folders.len().min(500)))?;
+        let mut startup = self.checked_startup()?;
+        if let Change::Set(parent) = &startup.folders[0].parent
+            && self.capabilities.counts != Access::Unavailable
+        {
+            let data = match self.optional(Read::Counts(parent, startup.folders.len().min(500))) {
+                Err(Error::ReadUnavailable) => return Ok(startup.folders),
+                result => result?,
+            };
             let counts = wire::counts(&data, parent)?;
             for update in counts {
                 if let Some(folder) = startup.folders.iter_mut().find(|f| f.id == update.id) {
@@ -203,6 +278,7 @@ impl<T: Transport> Service<T> {
                 }
             }
             self.verify()?;
+            self.capabilities.counts = Access::Verified;
         }
         Ok(startup.folders)
     }
@@ -219,13 +295,13 @@ impl<T: Transport> Service<T> {
         } else {
             &[]
         };
-        let data = self.transport.read(Read::Thread(id, state))?;
+        let data = self.optional(Read::Thread(id, state))?;
         let mut messages = match wire::thread(&data, id, known) {
             Err(Error::Checkpoint) if state.is_some() => {
                 if !current() {
                     return Err(Error::Cancelled);
                 }
-                let data = self.transport.read(Read::Thread(id, None))?;
+                let data = self.optional(Read::Thread(id, None))?;
                 let mut full = wire::thread(&data, id, &[])?;
                 full.reset_sync = true;
                 full
@@ -253,14 +329,33 @@ impl<T: Transport> Service<T> {
         if missing.len() > 100 {
             messages.truncated = true;
         }
-        for ids in missing.chunks(10).take(10) {
+        for (batch, ids) in missing.chunks(10).take(10).enumerate() {
             if !current() {
                 return Err(Error::Cancelled);
             }
-            let data = self.transport.read(Read::Items(ids))?;
-            wire::batch(&data, id, ids, &mut messages)?;
+            if self.capabilities.items == Access::Unavailable {
+                messages.failed.extend_from_slice(ids);
+                continue;
+            }
+            match self.optional(Read::Items(ids)) {
+                Err(Error::ReadUnavailable) => {
+                    // The refusal already triggered a fresh identity check.
+                    messages.failed.extend_from_slice(&missing[batch * 10..]);
+                    self.capabilities.threads = Access::Verified;
+                    return Ok(messages);
+                }
+                result => {
+                    wire::batch(&result?, id, ids, &mut messages)?;
+                    if ids.iter().any(|key| {
+                        !messages.failed.contains(key) && !messages.withheld.contains(key)
+                    }) {
+                        self.capabilities.items = Access::Verified;
+                    }
+                }
+            }
         }
         self.verify()?;
+        self.capabilities.threads = Access::Verified;
         Ok(messages)
     }
 
@@ -274,10 +369,13 @@ impl<T: Transport> Service<T> {
             return Err(Error::Protocol);
         }
         let ids = std::slice::from_ref(item);
-        let data = self.transport.read(Read::Items(ids))?;
+        let data = self.optional(Read::Items(ids))?;
         let mut messages = Messages::default();
         wire::batch(&data, id, ids, &mut messages)?;
         self.verify()?;
+        if messages.failed.is_empty() && messages.withheld.is_empty() {
+            self.capabilities.items = Access::Verified;
+        }
         Ok(messages)
     }
 }
@@ -288,7 +386,6 @@ mod tests;
 /// Blocking session. Run on a dedicated worker and cancel before joining it.
 pub struct Session {
     service: Service<browser::Browser>,
-    previews_only: bool,
 }
 
 impl Session {
@@ -296,40 +393,26 @@ impl Session {
         cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<(Self, Inbox)> {
         let (service, inbox) = Service::connect(browser::Browser::open(cancelled)?)?;
-        Ok((
-            Self {
-                service,
-                previews_only: inbox.previews_only,
-            },
-            inbox,
-        ))
+        Ok((Self { service }, inbox))
     }
 
-    pub fn previews_only(&self) -> bool {
-        self.previews_only
-    }
-
-    fn full_reader(&mut self) -> Result<&mut Service<browser::Browser>> {
-        if self.previews_only {
-            return Err(Error::Protocol);
-        }
-        Ok(&mut self.service)
+    pub fn capabilities(&self) -> Capabilities {
+        self.service.capabilities
     }
 
     pub fn refresh_previews(&mut self) -> Result<Mailbox> {
-        if !self.previews_only() {
+        if self.service.guarded_inbox.is_none() {
             return Err(Error::Protocol);
         }
-        let data = self.service.transport.recheck()?;
-        self.service.checked_snapshot(data)
+        Ok(self.service.checked_startup()?.into_inbox()?.1.mail)
     }
 
     pub fn page(&mut self, folder: &FolderId, position: &Position) -> Result<Page> {
-        self.full_reader()?.page(folder, position)
+        self.service.page(folder, position)
     }
 
     pub fn folders(&mut self) -> Result<Vec<FolderUpdate>> {
-        self.full_reader()?.folders()
+        self.service.folders()
     }
 
     pub fn thread(
@@ -338,7 +421,7 @@ impl Session {
         previous: &Thread,
         current: impl Fn() -> bool,
     ) -> Result<Messages> {
-        self.full_reader()?.thread(id, previous, current)
+        self.service.thread(id, previous, current)
     }
 
     pub fn retry_item(
@@ -347,15 +430,11 @@ impl Session {
         previous: &Thread,
         item: &ItemId,
     ) -> Result<Messages> {
-        self.full_reader()?.retry_item(id, previous, item)
+        self.service.retry_item(id, previous, item)
     }
 
     pub fn verify(&mut self) -> Result<()> {
-        if self.previews_only() {
-            self.refresh_previews().map(drop)
-        } else {
-            self.service.verify()
-        }
+        self.service.verify()
     }
 
     pub fn check(&mut self) -> Result<()> {

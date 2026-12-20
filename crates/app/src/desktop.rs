@@ -11,7 +11,7 @@ use crate::{
     live::{self, Action, Model, Worker},
     synthetic::{Config, Scenario},
 };
-use outlook_web::State;
+use outlook_web::{Access, State};
 
 #[derive(Clone, Copy)]
 struct Palette {
@@ -265,7 +265,7 @@ impl Reader {
     }
 
     fn request(&mut self, action: Action, cx: &mut Context<Self>) {
-        if self.model.previews_only && !matches!(action, Action::Refresh(_)) {
+        if !self.model.mode.permits(&action) {
             return;
         }
         if self.model.pending.as_ref() == Some(&action) {
@@ -299,7 +299,7 @@ impl Reader {
     }
 
     fn select_folder(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.model.previews_only {
+        if self.model.mode.startup_page {
             return;
         }
         self.drawer = false;
@@ -358,7 +358,7 @@ impl Reader {
         self.selected = Some(index);
         self.list_scroll
             .scroll_to_item(index, ScrollStrategy::Nearest);
-        if self.mail().thread(&id).is_none() {
+        if !self.model.mode.startup_page && self.mail().thread(&id).is_none() {
             self.request(Action::Thread(id), cx);
         }
         cx.notify();
@@ -403,6 +403,7 @@ impl Reader {
             }
             "f5" => self.refresh(cx),
             "f6" => self.switch_demo(cx),
+            "f8" => self.request(Action::OpenInbox, cx),
             "escape" if self.drawer => {
                 self.drawer = false;
                 cx.notify();
@@ -489,16 +490,16 @@ impl Reader {
                 .gap_3()
                 .rounded_md()
                 .ml(px(depth.min(4) as f32 * 14.))
-                .when(!self.model.previews_only, |d| d.cursor_pointer())
+                .when(!self.model.mode.startup_page, |d| d.cursor_pointer())
                 .when(active, |d| {
                     d.bg(rgb(self.colors.wash))
                         .text_color(rgb(self.colors.blue))
                         .font_weight(FontWeight::SEMIBOLD)
                 })
-                .when(!active && !self.model.previews_only, |d| {
+                .when(!active && !self.model.mode.startup_page, |d| {
                     d.hover(move |s| s.bg(rgb(hover)))
                 })
-                .when(!active && self.model.previews_only, |d| {
+                .when(!active && self.model.mode.startup_page, |d| {
                     d.text_color(rgb(self.colors.muted))
                 })
                 .child(icon(
@@ -546,7 +547,7 @@ impl Reader {
                     .text_sm()
                     .text_color(rgb(self.colors.muted))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(if self.model.previews_only {
+                    .child(if self.model.mode.startup_page {
                         "Folder counts"
                     } else {
                         "Folders"
@@ -674,6 +675,36 @@ impl Reader {
                     }),
             )
             .when(count > 0, |d| d.child(list))
+            .when(self.model.mode.startup_page, |d| {
+                let available = self.model.mode.permits(&Action::OpenInbox);
+                d.child(
+                    line()
+                        .id("open-inbox")
+                        .h_10()
+                        .flex_shrink_0()
+                        .justify_center()
+                        .border_t_1()
+                        .border_color(rgb(self.colors.border))
+                        .text_sm()
+                        .text_color(rgb(self.colors.muted))
+                        .when(available, |d| {
+                            d.cursor_pointer()
+                                .text_color(rgb(self.colors.blue))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.request(Action::OpenInbox, cx)
+                                    }),
+                                )
+                        })
+                        .child(if !available {
+                            "Initial Inbox page only"
+                        } else if self.model.pending == Some(Action::OpenInbox) {
+                            "Checking Inbox access…"
+                        } else {
+                            "Try full Inbox · F8"
+                        }),
+                )
+            })
             .when(count == 0, |d| {
                 d.child(self.empty(if self.model.pending == Some(Action::More) {
                     "Loading conversations…"
@@ -684,7 +715,7 @@ impl Reader {
                 }))
             })
             .when(
-                count > 0 && !self.model.previews_only && self.mail().next_page().is_some(),
+                count > 0 && !self.model.mode.startup_page && self.mail().next_page().is_some(),
                 |d| {
                     d.child(
                         line()
@@ -747,58 +778,116 @@ impl Reader {
             )
     }
 
+    fn preview(&self, row: &Conversation, cx: &mut Context<Self>) -> Div {
+        let pending = self.model.pending == Some(Action::Thread(row.id.clone()));
+        let denied = self.model.mode.access.threads == Access::Unavailable;
+        let when = jiff::Timestamp::try_from(row.received_at)
+            .map(|t| t.strftime("%Y-%m-%d · %H:%M UTC").to_string())
+            .unwrap_or_default();
+        let when = if self.config.is_some() {
+            format!("{} UTC", clock(row.received_at))
+        } else {
+            when
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(
+                self.header()
+                    .px_6()
+                    .child(div().truncate().child(row.subject.clone()))
+                    .child(self.detail("Preview only".into())),
+            )
+            .child(
+                div()
+                    .id("preview")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.body_scroll)
+                    .px_6()
+                    .py_5()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        line().gap_3().child(avatar(&row.sender)).child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(row.sender.clone()),
+                                )
+                                .child(self.detail(when)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .line_height(px(23.))
+                            .when(rtl(&row.preview), |d| d.text_right())
+                            .child(if row.preview.trim().is_empty() {
+                                "No preview available.".to_owned()
+                            } else {
+                                row.preview.clone()
+                            }),
+                    )
+                    .when(row.has_attachments, |d| {
+                        d.child(self.detail("Attachments unavailable".into()))
+                    })
+                    .child(
+                        div()
+                            .border_t_1()
+                            .border_color(rgb(self.colors.border))
+                            .pt_4()
+                            .child(
+                                self.detail(
+                                    if denied {
+                                        "Full conversations are unavailable in this session."
+                                    } else if pending {
+                                        "Loading conversation…"
+                                    } else if self.model.mode.startup_page {
+                                        "This excerpt came with the initial Inbox page."
+                                    } else {
+                                        "The conversation has not loaded."
+                                    }
+                                    .into(),
+                                ),
+                            ),
+                    )
+                    .when(!pending && !denied, |d| {
+                        d.child(
+                            line().child(
+                                div()
+                                    .id("open-thread")
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_2()
+                                    .bg(rgb(self.colors.blue))
+                                    .text_color(rgb(self.colors.surface))
+                                    .text_sm()
+                                    .child("Open conversation · Enter")
+                                    .hover(|s| s.opacity(0.85))
+                                    .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                            ),
+                        )
+                    }),
+            )
+    }
+
     fn reading_pane(&self, cx: &mut Context<Self>) -> Div {
         let Some(row) = self.selected.and_then(|i| self.folder().rows().get(i)) else {
-            return self.empty(if self.model.previews_only {
+            return self.empty(if self.model.mode.startup_page {
                 "Select an Inbox preview"
             } else {
                 "Select a conversation"
             });
         };
-        if self.model.previews_only {
-            return div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    self.header()
-                        .px_6()
-                        .child(div().truncate().child(row.subject.clone()))
-                        .child(self.detail("Preview only".into())),
-                )
-                .child(
-                    div()
-                        .id("preview")
-                        .flex_1()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.body_scroll)
-                        .px_6()
-                        .py_5()
-                        .flex()
-                        .flex_col()
-                        .gap_4()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(row.sender.clone()),
-                        )
-                        .child(if row.preview.is_empty() {
-                            "No preview available.".to_owned()
-                        } else {
-                            row.preview.clone()
-                        })
-                        .child(self.detail(
-                            "Only the initial Inbox page is available in this session.".into(),
-                        )),
-                );
-        }
         let Some(thread) = self.mail().thread(&row.id) else {
-            return self.empty(if self.model.pending.is_some() {
-                "Loading conversation…"
-            } else {
-                "Conversation unavailable · Enter to retry"
-            });
+            return self.preview(row, cx);
         };
         let n = thread.items().len();
         let label = if n == 1 {
@@ -818,10 +907,12 @@ impl Reader {
                     .child(self.detail(label)),
             )
             .when(thread.truncated || thread.unsupported > 0, |d| {
-                d.child(div().px_6().py_2().child(self.detail(format!(
-                    "Partial thread · {} unsupported",
-                    thread.unsupported
-                ))))
+                let note = match (thread.truncated, thread.unsupported) {
+                    (true, 0) => "Some messages or text were truncated.".into(),
+                    (true, n) => format!("Truncated · {n} protected or unsupported"),
+                    (false, n) => format!("{n} protected or unsupported"),
+                };
+                d.child(div().px_6().py_2().child(self.detail(note)))
             })
             .child(
                 div()
@@ -832,6 +923,11 @@ impl Reader {
                     .px_6()
                     .children(thread.items().iter().map(|item| self.message(item)))
                     .when(!thread.failed().is_empty(), |d| {
+                        if self.model.mode.access.items == Access::Unavailable {
+                            return d.child(div().py_4().child(
+                                self.detail("Additional message bodies are unavailable.".into()),
+                            ));
+                        }
                         d.child(
                             line()
                                 .justify_between()

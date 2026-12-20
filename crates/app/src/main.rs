@@ -19,7 +19,7 @@ const USAGE: &str = "Usage: rusty-outlook [option] [scenario]
   --help                   Show this message.
 
 Demo scenarios include offline, interrupted and switch.
-Desktop also supports slow, network, expired, unauthorized, previews, denied and partial.
+Desktop also supports slow, network, expired, unauthorized, previews, guarded, denied and partial.
 Both live options require --features desktop.";
 
 fn main() -> ExitCode {

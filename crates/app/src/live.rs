@@ -8,7 +8,7 @@ use crate::{
 use outlook_core::{
     Change, ConversationId, FolderId, FolderUpdate, ItemId, Mailbox, Page, PageOutcome, Position,
 };
-use outlook_web::{Error, Session, StartupCheck, State};
+use outlook_web::{Access, Capabilities, Error, Session, StartupCheck, State};
 use std::{
     sync::{
         Arc,
@@ -21,10 +21,31 @@ use std::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    OpenInbox,
     More,
     Thread(ConversationId),
     Retry(ConversationId, ItemId),
     Refresh(Option<ConversationId>),
+}
+
+/// The displayed page and the operation results are independent. A new
+/// Inbox view is committed only with the corresponding replacement rows.
+#[derive(Clone, Copy, Default)]
+pub struct Mode {
+    pub startup_page: bool,
+    pub access: Capabilities,
+}
+
+impl Mode {
+    pub fn permits(&self, action: &Action) -> bool {
+        match action {
+            Action::OpenInbox => self.startup_page && self.access.lists != Access::Unavailable,
+            Action::More => !self.startup_page && self.access.lists == Access::Verified,
+            Action::Thread(_) => self.access.threads != Access::Unavailable,
+            Action::Retry(..) => self.access.items != Access::Unavailable,
+            Action::Refresh(_) => true,
+        }
+    }
 }
 
 struct Request {
@@ -39,9 +60,10 @@ pub enum Update {
         mail: Box<Mailbox>,
         address: String,
         status: &'static str,
-        previews_only: bool,
+        mode: Mode,
     },
     Stale(u64, &'static str),
+    Limited(u64, Capabilities, &'static str),
     Failed(Error),
     Unavailable(Failure),
 }
@@ -128,13 +150,6 @@ enum Source {
 }
 
 impl Source {
-    fn previews_only(&self) -> bool {
-        match self {
-            Self::Browser(session) => session.previews_only(),
-            Self::Synthetic(provider) => provider.config.scenario == Scenario::Previews,
-        }
-    }
-
     fn page(&mut self, folder: &FolderId, position: &Position) -> Result<Page, Error> {
         match self {
             Self::Browser(session) => session.page(folder, position),
@@ -181,7 +196,8 @@ impl Source {
         {
             return Ok(());
         }
-        let thread = mail.thread_mut(id.clone());
+        let empty = outlook_core::Thread::default();
+        let thread = mail.thread(id).unwrap_or(&empty);
         if let Some(item) = retry {
             if !thread.failed().contains(item) {
                 return Ok(());
@@ -190,34 +206,48 @@ impl Source {
                 Self::Browser(session) => session.retry_item(id, thread, item)?,
                 Self::Synthetic(_) => demo::retry(thread),
             };
-            thread.apply_items(patch);
+            mail.thread_mut(id.clone()).apply_items(patch);
             return Ok(());
         }
         let messages = match self {
             Self::Browser(session) => session.thread(id, thread, current)?,
+            Self::Synthetic(provider) if mail.thread(id).is_none() => {
+                let full = demo::mailbox(provider.config.second);
+                *mail.thread_mut(id.clone()) = full.thread(id).ok_or(Error::Protocol)?.clone();
+                return Ok(());
+            }
             Self::Synthetic(_) => demo::retry(thread),
         };
-        thread.apply(messages);
+        mail.thread_mut(id.clone()).apply(messages);
         Ok(())
     }
 
     fn apply(
         &mut self,
         mail: &mut Mailbox,
+        mode: &mut Mode,
         request: &Request,
         cancel: &Cancellation,
     ) -> Result<&'static str, Error> {
-        if self.previews_only() {
-            if !matches!(request.action, Action::Refresh(_))
-                || !mail.active_folder().is_some_and(|f| f.id == request.folder)
-            {
-                return Err(Error::Protocol);
+        if !mode.permits(&request.action) {
+            return Err(Error::ReadUnavailable);
+        }
+        if mode.startup_page && !mail.active_folder().is_some_and(|f| f.id == request.folder) {
+            return Err(Error::Identity);
+        }
+        if let Self::Synthetic(provider) = self {
+            let check = match request.action {
+                Action::Thread(_) => Some(&mut mode.access.threads),
+                Action::OpenInbox => Some(&mut mode.access.lists),
+                _ => None,
+            };
+            if let Some(access) = check {
+                if provider.config.scenario == Scenario::Previews {
+                    *access = Access::Unavailable;
+                    return Err(Error::ReadUnavailable);
+                }
+                *access = Access::Verified;
             }
-            if let Self::Browser(session) = self {
-                *mail = session.refresh_previews()?;
-            }
-            mail.synced_at = Some(SystemTime::now());
-            return Ok("Inbox previews only");
         }
         if !mail.select_folder(&request.folder) {
             return Err(Error::Identity);
@@ -226,6 +256,12 @@ impl Source {
         let mut status = "Up to date";
         let current = || cancel.current(request.serial);
         match &request.action {
+            Action::OpenInbox => {
+                let page = self.page(&request.folder, &Position::Offset(0))?;
+                outcome = mail.replace_page(page.rows, page.next);
+                mode.startup_page = false;
+                status = "Independent Inbox read";
+            }
             Action::More => {
                 if let Some(page_request) = mail.next_page() {
                     let page = self.page(&request.folder, page_request.position());
@@ -245,6 +281,26 @@ impl Source {
                             }
                         }
                     };
+                }
+            }
+            Action::Refresh(selected) if mode.startup_page => {
+                if let Self::Browser(session) = self {
+                    let mut refreshed = session.refresh_previews()?;
+                    if let Some(id) = selected
+                        && let Some(previous) = mail.thread(id)
+                        && refreshed
+                            .active_folder()
+                            .is_some_and(|f| f.rows().iter().any(|r| r.id == *id))
+                    {
+                        *refreshed.thread_mut(id.clone()) = previous.clone();
+                    }
+                    *mail = refreshed;
+                }
+                if let Some(id) = selected
+                    && current()
+                    && mail.thread(id).is_some()
+                {
+                    self.thread(mail, id, None, current)?;
                 }
             }
             Action::Refresh(selected) => {
@@ -275,13 +331,23 @@ impl Source {
                     outcome = mail.merge_page(&next, page.rows, page.next);
                 }
                 if let Some(id) = selected
-                    && cancel.current(request.serial)
+                    && current()
+                    && mail.thread(id).is_some()
                 {
                     self.thread(mail, id, None, current)?;
                 }
             }
             Action::Thread(id) => self.thread(mail, id, None, current)?,
             Action::Retry(id, item) => self.thread(mail, id, Some(item), current)?,
+        }
+        if mode.startup_page {
+            status = if matches!(request.action, Action::Refresh(_))
+                && mail.threads().next().is_none()
+            {
+                "Inbox previews only"
+            } else {
+                "Initial Inbox page"
+            };
         }
         if outcome == PageOutcome::Stalled {
             status = "Paging stalled · Refresh to restart";
@@ -307,7 +373,7 @@ fn run(
     commands: mpsc::Receiver<Request>,
     updates: &async_channel::Sender<Update>,
 ) -> Result<(), Error> {
-    let (mut source, mut mail, address, status) = if let Some(config) = config {
+    let (mut source, mut mail, address, status, mut mode) = if let Some(config) = config {
         let status = match config.scenario {
             Scenario::Expired => return Err(Error::Expired),
             Scenario::Unauthorized => return Err(Error::StartupUnauthorized),
@@ -332,6 +398,29 @@ fn run(
                 return Ok(());
             }
         };
+        let startup_page = matches!(config.scenario, Scenario::Previews | Scenario::Guarded);
+        let mail = if startup_page {
+            demo::startup(
+                &mail,
+                if config.scenario == Scenario::Guarded {
+                    2
+                } else {
+                    6
+                },
+            )
+        } else {
+            mail
+        };
+        let access = if startup_page {
+            Capabilities::default()
+        } else {
+            Capabilities {
+                lists: Access::Verified,
+                threads: Access::Verified,
+                counts: Access::Verified,
+                items: Access::Verified,
+            }
+        };
         let name = if config.second { "Noura" } else { "Alex" };
         let mode = if config.persistent { "SQLite" } else { "Demo" };
         (
@@ -339,36 +428,45 @@ fn run(
             mail,
             format!("{mode} · {name}"),
             status,
+            Mode {
+                startup_page,
+                access,
+            },
         )
     } else {
         let (session, mut inbox) = Session::connect(cancel.stop.clone())?;
+        let mode = Mode {
+            startup_page: inbox.previews_only,
+            access: session.capabilities(),
+        };
         inbox.mail.synced_at = Some(SystemTime::now());
         (
             Source::Browser(Box::new(session)),
             inbox.mail,
             inbox.address,
             "Connected",
+            mode,
         )
     };
-    let previews_only = source.previews_only();
-    let snapshot = |serial, mail: &Mailbox, status| {
+    let snapshot = |serial, mail: &Mailbox, status, mode| {
         updates.send_blocking(Update::Snapshot {
             serial,
             mail: Box::new(mail.clone()),
             address: address.clone(),
-            status: if previews_only {
-                "Inbox previews only"
-            } else {
-                status
-            },
-            previews_only,
+            status,
+            mode,
         })
     };
-    if snapshot(0, &mail, status).is_err() {
+    let status = if mode.startup_page {
+        "Inbox previews only"
+    } else {
+        status
+    };
+    if snapshot(0, &mail, status, mode).is_err() {
         return Ok(());
     }
     if config.is_none() && !cancel.stop.load(Ordering::Acquire) {
-        report(connection_description(previews_only));
+        report(connection_description(mode.startup_page));
     }
     let mut checked = Instant::now();
     let mut verified = checked;
@@ -408,14 +506,29 @@ fn run(
                 break;
             }
             let mut candidate = mail.clone();
+            let mut staged = mode;
             let result = match scenario {
                 Some(Scenario::Network | Scenario::Offline) => Err(Error::Offline),
-                _ => source.apply(&mut candidate, &request, cancel),
+                _ => source.apply(&mut candidate, &mut staged, &request, cancel),
             };
+            if let Source::Browser(session) = &source {
+                staged.access = session.capabilities();
+            }
             let status = match result {
                 Err(Error::Cancelled) => break,
-                // A failed navigation invalidates the parked browser context.
-                Err(e) if previews_only => return Err(e),
+                Err(Error::ReadUnavailable) => {
+                    mode.access = staged.access;
+                    let status = match request.action {
+                        Action::OpenInbox => "Independent Inbox unavailable",
+                        Action::Retry(..) => "Item bodies unavailable",
+                        _ => "Conversation read unavailable",
+                    };
+                    if config.is_none() {
+                        report(status);
+                    }
+                    let _ = updates.send_blocking(Update::Limited(id, mode.access, status));
+                    break;
+                }
                 Err(Error::Offline) if scenario != Some(Scenario::Offline) && attempt < 2 => {
                     if !cancel.pause(id, 10 << attempt) {
                         break;
@@ -441,6 +554,7 @@ fn run(
                 break;
             }
             if let Source::Synthetic(provider) = &mut source
+                && !matches!(scenario, Some(Scenario::Previews | Scenario::Guarded))
                 && provider.save(&candidate).is_err()
             {
                 let _ =
@@ -448,7 +562,11 @@ fn run(
                 break;
             }
             mail = candidate;
-            if snapshot(id, &mail, status).is_err() {
+            if config.is_none() {
+                report_changes(mode.access, staged.access);
+            }
+            mode = staged;
+            if snapshot(id, &mail, status, mode).is_err() {
                 return Ok(());
             }
             if config.is_none()
@@ -472,7 +590,7 @@ pub struct Model {
     pub serial: u64,
     pub pending: Option<Action>,
     pub status: &'static str,
-    pub previews_only: bool,
+    pub mode: Mode,
 }
 
 impl Model {
@@ -502,18 +620,27 @@ impl Model {
                 mail,
                 address,
                 status,
-                previews_only,
+                mode,
             } if self.serial == serial => {
                 self.mail = Some(*mail);
                 self.address = address;
                 self.status = status;
-                self.previews_only = previews_only;
+                self.mode = mode;
                 self.pending = None;
                 self.state = Some(State::Connected);
             }
             Update::Stale(serial, status) if self.serial == serial => {
                 self.pending = None;
                 self.status = status;
+            }
+            Update::Limited(serial, access, status) => {
+                // A refusal applies to the whole session, even after navigation.
+                // Do not change the selected folder or replace its rows.
+                self.mode.access = access;
+                if self.serial == serial {
+                    self.pending = None;
+                    self.status = status;
+                }
             }
             _ => (),
         }
@@ -530,6 +657,43 @@ fn connection_description(previews_only: bool) -> &'static str {
     }
 }
 
+fn report_changes(old: Capabilities, new: Capabilities) {
+    for (before, after, yes, no) in [
+        (
+            old.lists,
+            new.lists,
+            "Independent Inbox read",
+            "Independent Inbox unavailable",
+        ),
+        (
+            old.threads,
+            new.threads,
+            "Conversation read verified",
+            "Conversation read unavailable",
+        ),
+        (
+            old.items,
+            new.items,
+            "Item body read verified",
+            "Item bodies unavailable",
+        ),
+        (
+            old.counts,
+            new.counts,
+            "Folder counts read verified",
+            "Using startup counts",
+        ),
+    ] {
+        if before != after {
+            match after {
+                Access::Verified => report(yes),
+                Access::Unavailable => report(no),
+                Access::Untested => (),
+            }
+        }
+    }
+}
+
 fn report(message: &'static str) {
     use std::io::Write;
     let _ = writeln!(std::io::stdout().lock(), "Rusty Outlook · {message}");
@@ -543,6 +707,8 @@ pub fn description(state: State) -> &'static str {
         }
         State::Connected => "Connected · Read only",
         State::Failed(error) => match error {
+            Error::ReadUnavailable => "This read is unavailable in the current session.",
+            Error::RecheckFailed => "Mailbox verification could not finish. Reconnect when online.",
             Error::Cancelled => "Read cancelled.",
             Error::Offline => {
                 "Outlook is offline or temporarily unavailable. Check your connection and retry."
@@ -641,7 +807,7 @@ mod tests {
                 mail: Box::new(demo::mailbox(false)),
                 address: "stale".into(),
                 status: "late",
-                previews_only: false,
+                mode: Mode::default(),
             },
         );
         assert!(model.mail.is_none());
@@ -655,24 +821,24 @@ mod tests {
             ("", "Connected · Read only · Independent Inbox read"),
         ] {
             let (_worker, _updates, model) = start(scenario);
-            assert_eq!(connection_description(model.previews_only), expected);
+            assert_eq!(connection_description(model.mode.startup_page), expected);
         }
     }
 
     #[test]
     fn preview_only_refresh_keeps_the_inbox_and_clears_capability_on_logout() {
         let (worker, updates, mut model) = start("previews");
-        assert!(model.previews_only);
+        assert!(model.mode.startup_page);
         let folder: FolderId = "inbox".parse().unwrap();
         model.serial = worker.request(folder.clone(), Action::Refresh(None));
         model.apply(0, updates.recv_blocking().unwrap());
-        assert!(model.previews_only);
+        assert!(model.mode.startup_page);
         assert_eq!(
             model.mail.as_ref().unwrap().active_folder().unwrap().id,
             folder
         );
         model.reset(State::SignedOut);
-        assert!(!model.previews_only);
+        assert!(!model.mode.startup_page);
         assert!(model.mail.is_none());
     }
 
@@ -759,5 +925,85 @@ mod tests {
             assert_eq!(model.state, Some(State::Failed(reason)));
             assert!(model.mail.is_none());
         }
+    }
+
+    #[test]
+    fn startup_checks_are_independent_and_do_not_import_the_all_cursor() {
+        for scenario in ["guarded", "previews"] {
+            let (worker, updates, mut model) = start(scenario);
+            let id: ConversationId = "design".parse().unwrap();
+            let mail = model.mail.as_ref().unwrap();
+            assert!(mail.next_page().is_none());
+            assert!(mail.thread(&id).is_none());
+            assert!(!model.mode.permits(&Action::More));
+            let success = scenario == "guarded";
+            let expected = if success {
+                Access::Verified
+            } else {
+                Access::Unavailable
+            };
+            for action in [
+                Action::Thread(id.clone()),
+                Action::Refresh(Some(id.clone())),
+                Action::OpenInbox,
+            ] {
+                assert!(model.mode.permits(&action));
+                if action == Action::OpenInbox {
+                    assert_eq!(model.mode.access.threads, expected);
+                    assert_eq!(model.mode.access.lists, Access::Untested);
+                }
+                model.serial = worker.request("inbox".parse().unwrap(), action);
+                model.apply(0, updates.recv_blocking().unwrap());
+                let mail = model.mail.as_ref().unwrap();
+                assert_eq!(mail.thread(&id).is_some(), success);
+                assert_eq!(mail.active_folder().unwrap().unread, Some(3));
+            }
+            assert_eq!(model.mode.access.lists, expected);
+            assert_eq!(model.mode.startup_page, !success);
+            assert!(!model.mode.permits(&Action::OpenInbox));
+            assert_eq!(model.mode.permits(&Action::Thread(id)), success);
+            assert_eq!(
+                model
+                    .mail
+                    .as_ref()
+                    .unwrap()
+                    .active_folder()
+                    .unwrap()
+                    .rows()
+                    .len(),
+                6
+            );
+        }
+    }
+
+    #[test]
+    fn late_limit_cannot_restore_old_folder_or_finish_a_new_request() {
+        let (_worker, _updates, mut model) = start("");
+        model
+            .mail
+            .as_mut()
+            .unwrap()
+            .select_folder(&"sent".parse().unwrap());
+        model.serial = 2;
+        model.pending = Some(Action::Refresh(None));
+        let mut access = model.mode.access;
+        access.items = Access::Unavailable;
+        model.apply(0, Update::Limited(1, access, "Item bodies unavailable"));
+        assert_eq!(
+            model
+                .mail
+                .as_ref()
+                .unwrap()
+                .active_folder()
+                .unwrap()
+                .id
+                .as_str(),
+            "sent"
+        );
+        assert_eq!(model.pending, Some(Action::Refresh(None)));
+        assert_eq!(model.mode.access.items, Access::Unavailable);
+        model.apply(0, Update::Failed(Error::Expired));
+        assert!(model.mail.is_none());
+        assert_eq!(model.mode.access, Capabilities::default());
     }
 }

@@ -52,8 +52,12 @@ The [page tests](../../crates/core/tests/mailbox.rs),
 
 Only the explicit desktop `--connect` mode creates a browser worker. Publish
 the primary mailbox and signed-in address together after a successful first
-page and identity check. Start with no selected live conversation. A click,
-Enter or Down requests the first selected thread. Coalesce repeated selections,
+page and identity check. Start with no selected live conversation. On the
+guarded initial Inbox, clicking a row or navigating by keyboard displays
+only its local preview. Enter on a selected row requests one conversation.
+F8 replaces the initial page only after an independent Inbox read from
+offset zero and an identity recheck. Each operation has [separate evidence](../adr/0007-independent-read-checks.md).
+In the independent list, selection can request a thread. Coalesce repeated selections,
 show unsupported or truncated content, and leave unread counts untouched.
 Opening a different folder starts its first page on demand. Load more uses
 the instance key when available or the server offset with the same stale-page rules as the demo.
@@ -76,7 +80,7 @@ times after 250 and 500 ms. A connection failure, authorization refusal,
 expiry or failed identity check clears the live view. A temporary offline
 read keeps the previous view marked stale until the next identity check.
 Manual refresh rebuilds the loaded prefix in at most eight pages and
-refreshes the selected conversation if still present. Selection follows
+refreshes an already opened conversation if still present. Selection follows
 the conversation ID. Rows outside the replacement prefix need paging again.
 Other cached threads stay in memory. Failed, unsupported or truncated threads cannot
 advance their sync state. Discard a rejected checkpoint even if its one

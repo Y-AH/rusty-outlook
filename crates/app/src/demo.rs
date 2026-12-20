@@ -115,6 +115,35 @@ pub fn mailbox(second: bool) -> Mailbox {
     mail
 }
 
+/// Match the browser snapshot. No thread, other folder rows or continuation.
+#[cfg(feature = "desktop")]
+pub fn startup(full: &Mailbox, limit: usize) -> Mailbox {
+    let mut mail = Mailbox::new(full.account().clone(), full.id().clone());
+    for f in full.folders() {
+        mail.merge_folder(FolderUpdate {
+            id: f.id.clone(),
+            name: f.name.clone(),
+            unread: f.unread,
+            parent: f.parent.clone().map(Change::Set).unwrap_or_default(),
+        });
+    }
+    let inbox = "inbox".parse().unwrap();
+    mail.select_folder(&inbox);
+    page(
+        &mut mail,
+        full.folder(&inbox)
+            .unwrap()
+            .rows()
+            .iter()
+            .take(limit)
+            .cloned()
+            .collect(),
+        None,
+    );
+    mail.synced_at = full.synced_at;
+    mail
+}
+
 fn load_pages(mail: &mut Mailbox) {
     mail.select_folder(&"inbox".parse().unwrap());
     let design = row(

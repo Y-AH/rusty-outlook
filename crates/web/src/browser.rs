@@ -334,11 +334,6 @@ impl Browser {
         }
     }
 
-    pub(super) fn recheck(&mut self) -> Result<Startup> {
-        self.sign_in(Navigation::Recheck)?
-            .ok_or(Error::StartupResponse)
-    }
-
     fn block(&mut self, request: &Value) -> Result<()> {
         self.pipe.send(
             Some(&self.session),
@@ -441,8 +436,20 @@ impl Transport for Browser {
         }
     }
 
+    fn recheck(&mut self) -> Result<Startup> {
+        self.sign_in(Navigation::Recheck)?
+            .ok_or(Error::StartupResponse)
+    }
+
     fn read(&mut self, read: Read<'_>) -> Result<Value> {
-        self.fetch(read, status)
+        if matches!(read, Read::Startup) {
+            self.fetch(read, status)
+        } else {
+            self.fetch(read, |code| match code {
+                401 => Err(Error::Http(401)),
+                _ => status(code),
+            })
+        }
     }
 }
 
@@ -519,9 +526,10 @@ mod tests {
     fn private_chrome_pipe_and_restart() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("rusty-outlook");
-        for _ in 0..2 {
+        for launch in 0..2 {
             let profile = Profile::at(&root).unwrap();
-            let pipe = Pipe::launch(profile, Arc::new(AtomicBool::new(false)), true).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let pipe = Pipe::launch(profile, stop.clone(), true).unwrap();
             let mut browser = Browser::attach(pipe).unwrap();
             browser.sign_in(Navigation::Synthetic).unwrap();
             browser.alive().unwrap();
@@ -544,6 +552,10 @@ mod tests {
                 Err(Error::StartupUnauthorized)
             );
             assert_eq!(browser.read(Read::Startup), Err(Error::Expired));
+            assert_eq!(
+                browser.read(Read::Thread(&"Ab".parse().unwrap(), None)),
+                Err(Error::Http(401))
+            );
             use crate::tests::{page, startup, thread};
             let mut settings = startup();
             settings["owaUserConfig"]["unrelated"] = json!("omit");
@@ -552,7 +564,12 @@ mod tests {
             let counts = crate::tests::single(
                 json!({"RootFolder":{"Folders":[{"FolderId":{"Id":"In"},"UnreadCount":9}]}}),
             );
+            let mut protected = crate::tests::items();
+            let item = &mut protected["Body"]["ResponseMessages"]["Items"][0]["Items"][0];
+            item["IsEncrypted"] = json!(true);
+            item["NormalizedBody"] = json!({"BodyType":"Text","Value":"withhold"});
             let replies = json!([
+                ["GetItem", protected],
                 ["StartupData", settings],
                 ["StartupData", settings],
                 ["FindConversation", page()],
@@ -581,6 +598,12 @@ mod tests {
                     };
                 }"#
             })).unwrap();
+            let data = browser
+                .read(Read::Items(&["three".parse().unwrap()]))
+                .unwrap();
+            let item = &data["Body"]["ResponseMessages"]["Items"][0]["Items"][0];
+            assert_eq!(item["IsRightsManaged"], true);
+            assert!(item["NormalizedBody"].is_null() && item["Preview"].is_null());
             let data = browser.read(Read::Startup).unwrap();
             assert!(data["owaUserConfig"]["unrelated"].is_null());
             let (mut service, inbox) = crate::Service::connect(browser).unwrap();
@@ -597,6 +620,24 @@ mod tests {
             assert_eq!(messages.nodes[0].items.len(), 3);
             assert_eq!(messages.items.len(), 3);
             assert!(folder.rows()[0].unread.is_unread_in_folder());
+            if launch == 1 {
+                // Closing the reader must interrupt an outstanding browser call.
+                let cancel = std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(100));
+                    stop.store(true, std::sync::atomic::Ordering::Release);
+                });
+                let start = Instant::now();
+                let pending = service.transport.call(
+                    "Runtime.evaluate",
+                    json!({
+                        "expression":"new Promise(() => {})", "awaitPromise":true
+                    }),
+                );
+                cancel.join().unwrap();
+                assert_eq!(pending, Err(Error::Browser));
+                assert!(start.elapsed() < Duration::from_secs(3));
+                continue;
+            }
             // An extra page must stop the session, even when it is blank.
             let pipe = &mut service.transport.pipe;
             let result = pipe.call(None, "Target.createTarget", json!({"url":"about:blank"}));

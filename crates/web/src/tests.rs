@@ -292,6 +292,8 @@ fn refresh_combines_named_hierarchy_and_sparse_counts() {
         .into_iter(),
     );
     let mut service = Service {
+        guarded_inbox: None,
+        capabilities: Capabilities::default(),
         identity: wire::identity(&startup()).unwrap(),
         transport: fake,
     };
@@ -345,6 +347,8 @@ fn rejected_thread_state_retries_once_and_skips_cached_bodies() {
         .into_iter(),
     );
     let mut service = Service {
+        guarded_inbox: None,
+        capabilities: Capabilities::default(),
         identity: wire::identity(&startup()).unwrap(),
         transport: fake,
     };
@@ -395,6 +399,8 @@ fn shifted_condition_boundary_requires_replacement() {
     data["Body"]["Conversations"][0]["InstanceKey"] = json!("Ab");
     let fake = Fake(vec![("FindConversation", data), ("StartupData", startup())].into_iter());
     let mut service = Service {
+        guarded_inbox: None,
+        capabilities: Capabilities::default(),
         identity: wire::identity(&startup()).unwrap(),
         transport: fake,
     };
@@ -427,6 +433,8 @@ fn missing_bodies_are_requested_in_bounded_batches() {
         }
     }
     let mut service = Service {
+        guarded_inbox: None,
+        capabilities: Capabilities::default(),
         identity: wire::identity(&startup()).unwrap(),
         transport: Batches(Vec::new()),
     };
@@ -508,7 +516,7 @@ pub(super) fn bundled() -> Value {
 
 #[test]
 fn startup_page_is_bound_to_one_identity_and_folder_without_more_requests() {
-    let (service, inbox) =
+    let (mut service, inbox) =
         Service::connect(Fake(vec![("StartupData", bundled())].into_iter())).unwrap();
     assert!(inbox.previews_only);
     assert_eq!(inbox.mail.active_folder().unwrap().rows().len(), 2);
@@ -516,10 +524,9 @@ fn startup_page_is_bound_to_one_identity_and_folder_without_more_requests() {
     let mut different = bundled();
     different["owaUserConfig"]["SessionSettings"]["MailboxGuid"] =
         json!("dddddddd-dddd-dddd-dddd-dddddddddddd");
-    assert!(matches!(
-        service.checked_snapshot(wire::startup(&different).unwrap()),
-        Err(Error::Identity)
-    ));
+    service.transport =
+        Fake(vec![("StartupData", different), ("StartupData", startup())].into_iter());
+    assert!(matches!(service.checked_startup(), Err(Error::Identity)));
     let mut changed = bundled();
     changed["findConversation"]["Body"]["FolderId"]["Id"] = json!("in");
     assert!(matches!(wire::startup(&changed), Err(Error::Identity)));
@@ -527,7 +534,7 @@ fn startup_page_is_bound_to_one_identity_and_folder_without_more_requests() {
     denied["findConversation"]["Body"]["ResponseCode"] = json!("ErrorAccessDenied");
     assert!(matches!(wire::startup(&denied), Err(Error::AccessDenied)));
     assert!(matches!(
-        service.checked_snapshot(wire::startup(&startup()).unwrap()),
+        service.checked_startup(),
         Err(Error::StartupResponse)
     ));
 }
@@ -698,5 +705,200 @@ fn superseded_read_stops_before_next_batch() {
     assert!(matches!(
         service.thread(&"Ab".parse().unwrap(), &Thread::default(), || false),
         Err(Error::Cancelled)
+    ));
+}
+
+// Model a guarded session where the independent startup probe always fails.
+// Rechecking must use the original non-interactive browser path.
+struct Guarded(std::vec::IntoIter<(&'static str, Result<Value>)>);
+
+impl Transport for Guarded {
+    fn startup(&mut self) -> Result<Startup> {
+        wire::startup(&bundled())
+    }
+
+    fn recheck(&mut self) -> Result<Startup> {
+        let (action, reply) = self.0.next().expect("unexpected recheck");
+        assert_eq!(action, "recheck");
+        wire::startup(&reply?)
+    }
+
+    fn read(&mut self, read: Read<'_>) -> Result<Value> {
+        let (action, reply) = self.0.next().expect("unexpected service request");
+        assert_eq!(read.request()["action"], action);
+        reply
+    }
+}
+
+fn guarded(steps: Vec<(&'static str, Result<Value>)>) -> Service<Guarded> {
+    let (service, inbox) = Service::connect(Guarded(steps.into_iter())).unwrap();
+    assert!(inbox.previews_only);
+    assert!(inbox.mail.next_page().is_none());
+    assert_eq!(service.capabilities, Capabilities::default());
+    service
+}
+
+#[test]
+fn preview_thread_is_independent_of_list_and_body_authorization() {
+    let mut service = guarded(vec![
+        ("GetConversationItems", Ok(thread())),
+        ("GetItem", Err(Error::Http(401))),
+        ("recheck", Ok(bundled())),
+        ("FindConversation", Err(Error::Http(401))),
+        ("recheck", Ok(bundled())),
+        ("GetConversationItems", Ok(thread())),
+        ("recheck", Ok(bundled())),
+    ]);
+    let mut previous = Thread::default();
+    let id = "Ab".parse().unwrap();
+    previous.apply(service.thread(&id, &previous, || true).unwrap());
+    assert_eq!(service.capabilities.threads, Access::Verified);
+    assert_eq!(service.capabilities.items, Access::Unavailable);
+    assert_eq!(service.capabilities.lists, Access::Untested);
+    assert_eq!(previous.failed(), ["three".parse().unwrap()]);
+    assert!(matches!(
+        previous.items()[0].reading_text(),
+        ReadingText::Unique(_)
+    ));
+    for _ in 0..2 {
+        assert!(matches!(
+            service.page(&"In".parse().unwrap(), &Position::Offset(0)),
+            Err(Error::ReadUnavailable)
+        ));
+        assert!(matches!(
+            service.retry_item(&id, &previous, &previous.failed()[0]),
+            Err(Error::ReadUnavailable)
+        ));
+    }
+    previous.apply(service.thread(&id, &previous, || true).unwrap());
+    assert_eq!(service.capabilities.lists, Access::Unavailable);
+    assert_eq!(service.transport.0.len(), 0);
+}
+
+#[test]
+fn independent_inbox_starts_at_zero_and_can_navigate_after_a_thread_refusal() {
+    let mut sent = page();
+    sent["Body"]["FolderId"]["Id"] = json!("S");
+    let mut hierarchy = bundled();
+    hierarchy["findFolders"]["Body"]["ResponseMessages"]["Items"][0]["RootFolder"]["Folders"][2]
+        ["ParentFolderId"] = json!({"Id":"root"});
+    let mut service = guarded(vec![
+        ("GetConversationItems", Err(Error::Http(401))),
+        ("recheck", Ok(bundled())),
+        ("FindConversation", Ok(page())),
+        ("recheck", Ok(bundled())),
+        ("FindConversation", Ok(sent)),
+        ("recheck", Ok(bundled())),
+        ("recheck", Ok(hierarchy)),
+        ("FindFolder", Err(Error::Http(401))),
+        ("recheck", Ok(bundled())),
+        ("FindConversation", Err(Error::Http(401))),
+    ]);
+    let inbox = "In".parse().unwrap();
+    let other = "S".parse().unwrap();
+    for (folder, position) in [
+        (&inbox, Position::Offset(2)),
+        (&inbox, Position::InstanceKey("startup".into())),
+        (&other, Position::Offset(0)),
+    ] {
+        assert!(matches!(
+            service.page(folder, &position),
+            Err(Error::Protocol)
+        ));
+    }
+    for _ in 0..2 {
+        assert!(matches!(
+            service.thread(&"Ab".parse().unwrap(), &Thread::default(), || true),
+            Err(Error::ReadUnavailable)
+        ));
+    }
+    assert_eq!(
+        service.page(&inbox, &Position::Offset(0)).unwrap().next,
+        Some(Position::Offset(2))
+    );
+    assert_eq!(
+        service
+            .page(&other, &Position::Offset(0))
+            .unwrap()
+            .rows
+            .len(),
+        2
+    );
+    assert_eq!(service.folders().unwrap()[0].unread, Some(3));
+    assert_eq!(
+        service.capabilities,
+        Capabilities {
+            lists: Access::Verified,
+            threads: Access::Unavailable,
+            items: Access::Untested,
+            counts: Access::Unavailable
+        }
+    );
+    assert!(matches!(
+        service.page(&other, &Position::Offset(2)),
+        Err(Error::Expired)
+    ));
+    assert_eq!(service.transport.0.len(), 0);
+}
+
+#[test]
+fn preview_read_never_masks_denial_expiry_or_a_failed_identity_check() {
+    let mut changed = bundled();
+    changed["owaUserConfig"]["SessionSettings"]["MailboxGuid"] =
+        json!("dddddddd-dddd-dddd-dddd-dddddddddddd");
+    for (error, check, expected) in [
+        (Error::Http(401), Some(Ok(changed)), Error::Identity),
+        (
+            Error::Http(401),
+            Some(Err(Error::Offline)),
+            Error::RecheckFailed,
+        ),
+        (Error::Http(401), Some(Err(Error::Expired)), Error::Expired),
+        (Error::AccessDenied, None, Error::AccessDenied),
+        (Error::Expired, None, Error::Expired),
+    ] {
+        let mut replies = vec![("GetConversationItems", Err(error))];
+        if let Some(check) = check {
+            replies.push(("recheck", check));
+        }
+        let mut service = guarded(replies);
+        assert_eq!(
+            service
+                .thread(&"Ab".parse().unwrap(), &Thread::default(), || true)
+                .err(),
+            Some(expected)
+        );
+        assert_eq!(service.transport.0.len(), 0);
+    }
+}
+
+#[test]
+fn guarded_thread_and_normalized_body_survive_a_denied_list_check() {
+    let mut body = items();
+    body["Body"]["ResponseMessages"]["Items"][0]["Items"][0]["NormalizedBody"] =
+        json!({"BodyType":"Text","Value":"Full text"});
+    let mut service = guarded(vec![
+        ("FindConversation", Err(Error::Http(401))),
+        ("recheck", Ok(bundled())),
+        ("GetConversationItems", Ok(thread())),
+        ("GetItem", Ok(body)),
+        ("recheck", Ok(bundled())),
+        ("GetConversationItems", Err(Error::Http(401))),
+    ]);
+    assert!(matches!(
+        service.page(&"In".parse().unwrap(), &Position::Offset(0)),
+        Err(Error::ReadUnavailable)
+    ));
+    let id = "Ab".parse().unwrap();
+    let mut previous = Thread::default();
+    previous.apply(service.thread(&id, &previous, || true).unwrap());
+    assert_eq!(
+        previous.items()[1].reading_text(),
+        ReadingText::Normalized("Full text")
+    );
+    assert_eq!(service.capabilities.items, Access::Verified);
+    assert!(matches!(
+        service.thread(&id, &previous, || true),
+        Err(Error::Expired)
     ));
 }

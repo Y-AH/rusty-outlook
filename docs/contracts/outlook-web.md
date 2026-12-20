@@ -93,8 +93,7 @@ restricted. Never forward a redirect or a second startup read. Intercept
 the response before the page can consume it. Require a verified primary
 identity, successful hierarchy and matching Inbox result together.
 Do not treat the first page as a complete folder or reuse its cursor for
-a different view. Full conversation and item reads are unavailable in
-this mode. The independent service path still requires its own authorization.
+a different view. The independent service path requires its own authorization.
 
 **Live retest.** On 2026-12-20, `0f992f4` reached a verified primary
 identity, folder hierarchy and Inbox page. The owner confirmed the expected
@@ -108,6 +107,26 @@ access denial and unsupported data. An untrusted local origin stops the
 request before fetch. An established session that loses authorization clears
 the mailbox. Never diagnose a passkey failure from a service status or copy
 the web client's credentials to implement a read.
+
+## Independent read checks on 2026-12-20
+
+Rechecked the December entry and [list](https://res.public.onecdn.static.microsoft/owamail/hashed-v1/scripts/owa.OutlookListViewWeb.m.59491748.js)
+scripts as text. The list wrapper dispatches a distinct FindConversation
+request. The entry bundle contains service URL construction, conditional
+application authorization and a check for missing authorization. The entry
+script alone does not show a GetConversationItems call. These observations
+give no live result for any service operation. Browser [same-origin
+credentials](https://developer.mozilla.org/en-US/docs/Web/API/Request/credentials)
+do not supply the web application's own authorization.
+
+[ADR 0007](../adr/0007-independent-read-checks.md) keeps the typed POSTs
+unchanged. On the first 401 of an optional read, verify the original account
+again without prompting. A successful check disables just that operation.
+A refused GetItem keeps the other text and a refused FindFolder leaves startup
+counts. A failed recheck, explicit denial or loss of an established operation
+is terminal. Guarded sessions check the distinguished Inbox ID as well as
+the primary account and mailbox on every recheck. The [adapter tests](../../crates/web/src/tests.rs)
+simulate independent successes, refusals and account changes.
 
 ## Reading the evidence
 
