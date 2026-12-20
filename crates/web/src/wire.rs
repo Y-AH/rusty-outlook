@@ -405,6 +405,9 @@ fn text(v: &Value) -> Change<Body> {
         (Some("Text"), Some(value)) if !value.trim().is_empty() => {
             Change::Set(Body::Text(value.into()))
         }
+        (Some("HTML"), Some(value)) => crate::html::plain(value)
+            .map(|text| Change::Set(Body::Text(text)))
+            .unwrap_or_default(),
         _ => Change::Omitted,
     }
 }

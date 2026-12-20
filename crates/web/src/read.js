@@ -38,8 +38,8 @@ async function (request) {
             findFolders: data.findFolders
         };
     }
-    // Never forward unused response headers, attachment metadata, HTML,
-    // links, user configuration or response diagnostics to the native side.
+    // Never forward unused response headers, attachment metadata, user
+    // configuration or response diagnostics to the native side.
     const fields = new Set([
         "owaUserConfig","SessionSettings","IsExplicitLogon","IsShadowMailbox",
         "UserEmailAddress","LogonEmailAddress","ExternalDirectoryTenantGuid",
@@ -55,6 +55,9 @@ async function (request) {
         "SyncState","__type","ItemId","Id","From","Sender","DateTimeReceived","UniqueBody",
         "NormalizedBody","BodyType","Value","IsTruncated","IsRightsManaged"
     ]);
+    const readsMessages = request.action === "GetConversationItems" || request.action === "GetItem";
+    const bodies = new WeakSet();
+    let htmlBudget = 2 * 1024 * 1024;
     const projected = JSON.stringify(data, function (key, value) {
         if (key !== "" && !Array.isArray(this) && !fields.has(key)) return undefined;
         // Forward only identifiers and an exclusion flag for protected mail.
@@ -64,7 +67,20 @@ async function (request) {
             const {__type, ItemId, ConversationId} = value;
             return {__type, ItemId, ConversationId, IsRightsManaged: true};
         }
-        if (key === "Value" && this.BodyType !== "Text") return undefined;
+        // Only complete, bounded HTML on an ordinary message may reach
+        // the Rust text extractor. Never parse markup in the browser.
+        if (key === "UniqueBody" || key === "NormalizedBody") {
+            if (!readsMessages || !this.ItemId || this.__type !== "Message:#Exchange"
+                || !value || typeof value !== "object" || Array.isArray(value)) return undefined;
+            bodies.add(value);
+        }
+        if (key === "Value") {
+            if (!bodies.has(this) || typeof value !== "string") return undefined;
+            if (this.BodyType === "Text") return value;
+            if (this.BodyType !== "HTML" || this.IsTruncated || value.length > 262144
+                || value.length > htmlBudget) return undefined;
+            htmlBudget -= value.length;
+        }
         return value;
     });
     return {status, data: JSON.parse(projected)};

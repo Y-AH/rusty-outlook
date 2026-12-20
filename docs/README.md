@@ -33,6 +33,7 @@ describes contribution and verification boundaries.
 - [ADR 0006 — Browser-originated Inbox previews](adr/0006-browser-inbox-previews.md)
 - [ADR 0007 — Check each independent read under the original session](adr/0007-independent-read-checks.md)
 - [ADR 0008 — Read one Inbox message by explicit request](adr/0008-one-inbox-message.md)
+- [ADR 0009 — Extract inert text from authorized HTML bodies](adr/0009-inert-message-text.md)
 
 ## Contracts
 

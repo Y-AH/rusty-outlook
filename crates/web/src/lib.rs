@@ -2,6 +2,7 @@
 //! Wire values, service paths and browser control stay private to this crate.
 
 mod browser;
+mod html;
 mod navigation;
 mod pipe;
 mod profile;
