@@ -18,26 +18,33 @@ supports a status change. Keep live verification separate from local tests.
 | D01 | Native read-only demo | Tested offline | On 2026-12-16 the [GPUI reader](../crates/app/src/desktop.rs) launched under headless Mutter on Wayland. Checked keyboard navigation, scrolling, resize, retry and empty folders in a nested X11 display. |
 | D02 | Remote content blocked by default | Tested offline | On 2026-12-16 the gallery fixture showed a plain preview. The [desktop trace](operations/runbook.md#check-the-desktop-reader) showed no IPv4 or IPv6 sockets in the demo process. See [ADR 0003](adr/0003-remote-content.md). |
 | C01 | Dedicated Chromium profile and process | Tested locally | `025e66c`, `69efa6f` and `69f787f`. Private pipe, ownership, directory replacement, interrupted targets, restart and local removal have offline checks. |
-| C02 | Interactive sign-in | Revised, pending retest | [2026-12-20 check](#connection-check-on-2026-12-20). The cookie probe reported HTTP 401. Initial request validation subsequently rejected the browser handoff. |
-| C03 | Primary mailbox and read operations | Tested offline | `d274456` and `d658ca4`. [Adapter fixtures](../crates/web/src/tests.rs) cover identity rejection, hierarchy and counts, both page shapes, nodes, sync state and item batches. |
+| C02 | Interactive sign-in | Connected live | [2026-12-20 check](#connection-check-on-2026-12-20) at `0f992f4`. The managed browser session reached the read-only reader. |
+| C03 | Primary mailbox and read operations | Initial Inbox verified live | Owner confirmed the expected account and Inbox. [Adapter fixtures](../crates/web/src/tests.rs) cover additional operations. Standalone page and thread retrieval still need live evidence. |
 | C04 | Native provider and session lifecycle | Tested offline | `ec386e8` and `5d9f45f`. [Worker tests](../crates/app/src/live.rs) cover superseded replies, cancellation, stale results, expiry and denial. Authenticated restart and sign-out remain pending. |
 | S01 | Synthetic persistence | Tested offline | `7f62745` and `d658ca4`. [Store tests](../crates/store/src/tests.rs) cover migrations from v1 and v2, rollback, invalid checkpoints, replay, body representations and isolation. |
 | D03 | Reader navigation and recovery | Tested offline | `42c93ab` and `eff8873`. Both continuation styles, restart, responsive layouts, themes, Arabic and English, selection and scroll retention exercised under nested Xwayland. |
 
 ## Connection check on 2026-12-20
 
-On Linux with Chrome 158.0.8127.88, the managed sign-in flow returned to
-Outlook. After the origin-preserving handoff the reader reported HTTP 401
-at `StartupData` and closed its browser. The live Outlook build was unknown.
-No verified identity, folder list, Inbox page or thread was obtained. No
-authenticated acceptance check passed. See the [static evidence and limits](contracts/outlook-web.md#startup-authorization).
+**Successful retest.** At `0f992f4` on Linux with Chrome 158.0.8127.88, the
+managed reader reported `Connected · Read only` after validating the primary
+identity, hierarchy and Inbox page. The owner reported the expected account
+and Inbox after refresh. The reader and browser remained running for over
+five minutes without a reported failure. The live Outlook build was unknown.
 
-A later attempt used [ADR 0006](adr/0006-browser-inbox-previews.md). Its
+That build emitted the same status for both paths. The observation does
+not distinguish a bundled page from standalone `FindConversation` or prove
+the automatic identity check completed. See the [protocol evidence](contracts/outlook-web.md#startup-authorization).
+Subsequent builds report the read path, manual refresh completion and the
+first successful automatic check separately. Both demo modes were inspected
+using synthetic screenshots. The updated checks passed 44 default and 51
+desktop tests, both Clippy configurations and both installed-Chrome tests.
+
+**Earlier failures.** The inert request reported HTTP 401 after handoff.
+A subsequent attempt used [ADR 0006](adr/0006-browser-inbox-previews.md). Its
 first request validator stopped before dispatch. It required two saved
 settings and 25 rows. The revised validator handles missing settings and
 window-dependent counts. The specific rejected field remains unknown.
-Test the revised browser startup with the account owner present. No live
-mailbox acceptance is claimed.
 
 Offline, formatting, both Clippy configurations, 44 default and 50 desktop
 workspace tests passed. The separate installed-Chrome check passed with
@@ -84,9 +91,9 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 | Phase | Status | Next evidence required |
 |---|---|---|
 | 0. Foundation | In progress | Complete remaining static review and list any narrowly scoped live checks. |
-| 1. Connectivity | Preview mode pending live check | Verify startup under ADR 0006 before real reads, server state checks, authenticated restart, expiry, denial and local sign-out. |
+| 1. Connectivity | Primary Inbox connected | Distinguish the read path. Verify thread access, server state, authenticated restart, expiry, denial and local sign-out. |
 | 2. Sync and storage | Synthetic checks passed | Real storage is gated. Confirm deletion semantics and live checkpoint behavior before extending the cache. |
-| 3. Native reader | Offline reader tested | Physical GNOME scaling, accessibility and live content remain to be checked. |
+| 3. Native reader | Live Inbox displayed | Physical GNOME scaling, accessibility and full thread display remain to be checked. |
 | 4. Reading and attachments | In progress | Plain text and preview fallback work offline. Verify isolated rendering, inline resources, downloads and search. |
 | Read-only release | Pending | Pass all Phase 1–4 checks against the intended Linux environment. |
 | 5. Mailbox actions | Planned | Confirm scope and reconciliation for each operation. |
@@ -96,9 +103,9 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 
 ## Next verification
 
-1. With the owner present, repeat [the authorized account check](operations/runbook.md#check-the-experimental-connection).
-   Verify the primary identity, Inbox previews, manual refresh and the
-   two-minute identity recheck. Confirm unread state, receipt suppression
+1. On the next [authorized launch](operations/runbook.md#check-the-experimental-connection),
+   record the fixed read mode, manual refresh and first automatic identity
+   check. Confirm unread state, receipt suppression
    and tracking protection independently. Test thread loading only when
    the session supports authorized standalone reads.
 2. Check browser resume, expiry, policy refusal and cleanup with a signed-in

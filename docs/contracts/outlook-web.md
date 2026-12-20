@@ -88,6 +88,12 @@ Do not treat the first page as a complete folder or reuse its cursor for
 a different view. Full conversation and item reads are unavailable in
 this mode. The independent service path still requires its own authorization.
 
+**Live retest.** On 2026-12-20, `0f992f4` reached a verified primary
+identity, folder hierarchy and Inbox page. The owner confirmed the expected
+account and Inbox. That reader's single connected status cannot establish
+which path succeeded. Do not infer standalone list or item authorization
+from this result. See the [tracker](../tracker.md#connection-check-on-2026-12-20).
+
 The adapter distinguishes startup HTTP 401, HTTP 440, a manual redirect,
 access denial and unsupported data. An untrusted local origin stops the
 request before fetch. An established session that loses authorization clears

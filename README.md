@@ -7,10 +7,10 @@ Explore a synthetic mailbox in a native three-pane reader or print its first
 two Inbox rows in the terminal. Opening a thread preserves unread counts.
 The reader shows plain text and [blocks remote content](docs/adr/0003-remote-content.md).
 The default demo runs in memory. An opt-in SQLite demo supports restart.
-The experimental connection uses a dedicated Chromium profile. The latest
-[live check](docs/tracker.md#connection-check-on-2026-12-20) stopped at the
-startup request check. The revised first-run behavior passed offline tests.
-Real Inbox and thread access remain unverified.
+The experimental connection uses a dedicated Chromium profile. In the
+[live check](docs/tracker.md#connection-check-on-2026-12-20) the reader
+verified a primary mailbox and displayed the expected Inbox. Independent
+paging, full thread retrieval and server-side effects remain unverified.
 
 ## Run locally
 
