@@ -34,9 +34,13 @@ supports a status change. Keep live verification separate from local tests.
 mode. It reported conversation and item reads unavailable, then a successful
 automatic mailbox identity check. No complete live body was verified.
 The [four-capture comparison](contracts/outlook-web.md#comparison-with-successful-outlook-web-reads)
-ties the successful December reads to Outlook's data worker. The exports
-cannot establish the exact missing authorization. The reader and its
-Chromium child subsequently exited. The managed profile was retained.
+ties the successful December reads to Outlook's data worker. The reader
+and its Chromium child subsequently exited. The managed profile was retained.
+
+**Additional protocol evidence.** A separate [Firefox export](contracts/outlook-web.md#firefox-comparison-on-2026-12-20)
+recorded both Authorization and Cookie header names on all five successful
+thread and 17 item requests. The captured bodies were HTML. Authorization
+and plain-text delivery for the native client remain unresolved.
 
 **Offline.**
 After the live thread refusal at `3602f00`, fixed clipped list text in

@@ -158,7 +158,9 @@ The live build and the reason for the 401s are unknown.
 
 ## Comparison with successful Outlook Web reads
 
-On 2026-12-20 reviewed the four existing exports locally. Count complete
+On 2026-12-20 reviewed the first four exports locally. The [Firefox
+comparison](#firefox-comparison-on-2026-12-20) below covers a fifth
+export from a different Outlook origin and build. Count complete
 entries only, including the readable prefix of the first October export.
 Use the request action, header names, initiator stack, response status and
 selected result fields. Include base64-encoded response bodies in the counts.
@@ -221,6 +223,42 @@ not establish which branch ran or whether another request difference
 matters. Do not copy session headers, enable Outlook's worker, invoke its
 private authentication provider or repeat a refused operation. An approved
 alternative requires [authorization review](../adr/0007-independent-read-checks.md).
+
+### Firefox comparison on 2026-12-20
+
+The separate Firefox export used `outlook.cloud.microsoft`, client build
+`20261211008.07`. All 46 requests to the Outlook service endpoint and
+the one startup request recorded both `Authorization` and `Cookie` header
+names. All returned HTTP 200. Only header presence was needed for this
+comparison. Keep the export private and outside the repository.
+
+| Operation | Requests | Result |
+|---|---:|---|
+| StartupData | 1 | 25 previews. No conversation nodes, UniqueBody or NormalizedBody fields. |
+| GetConversationItems | 5 | Five successful groups with 17 nodes and 11 HTML UniqueBody values. One request supplied a nonempty SyncState. All five responses supplied one. |
+| GetItem | 17 | 20 successful item results. Seven requests returned ten HTML NormalizedBody values. Each such item included its item, conversation and parent folder IDs. |
+| FindConversation and FindFolder | 3 each | Both header names were also present on these requests. |
+
+All five thread requests used one conversation, ItemPart, descending
+date order, ReturnRootNode and a 100-item limit. These match the
+[request builder](../../crates/web/src/wire.rs). The captured thread
+and ItemNormalizedBody shapes omitted the explicit text options requested
+by the reader. Whether the service honors those options is still open.
+The reader drops HTML before transfer to the native view.
+
+The captured data worker configures an authentication provider. Its shared
+request builder can add application authorization before fetch. Checked
+the SHA-256 digests of the data worker, request builder, dispatch and two
+resolver chunks against the captured worker manifest. The export has no
+initiator stacks tying individual requests to these code branches.
+
+The [guarded startup](../adr/0006-browser-inbox-previews.md) preserves
+Outlook's original request. The [independent reads](../../crates/web/src/read.js)
+allow same-origin browser credentials and supply no application authorization.
+The Firefox evidence strengthens the authorization explanation for the
+live 401s. There is no otherwise identical request without the header
+in this export to isolate its effect. Do not derive credentials from the
+capture or assume that changing the host would establish access.
 
 ## Reading the evidence
 
