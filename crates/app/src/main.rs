@@ -8,24 +8,22 @@ mod synthetic;
 use std::env;
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: rusty-outlook [option] [scenario]
+const USAGE: &str = "Usage: rusty-outlook [option]
+
+  Open your mailbox in Rusty Outlook.
 
   --demo                   Open a synthetic inbox in memory.
   --demo-persistent        Use synthetic SQLite storage.
   --forget-demo [switch]   Clear one synthetic account with the reader closed.
-  --connect                Open the experimental read-only reader.
   --sign-out               Forget the managed Chromium profile.
   --version                Show version.
-  --help                   Show this message.
-
-Demo scenarios include offline, interrupted and switch.
-Desktop also supports slow, network, expired, unauthorized, previews, guarded, denied and partial.
-Both live options require --features desktop.";
+  --help                   Show this message.";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
-        [] => println!("{USAGE}"),
+        #[cfg(feature = "desktop")]
+        [] => return desktop::run(None),
         [arg] if arg == "--help" || arg == "-h" => println!("{USAGE}"),
         [arg] if arg == "--version" || arg == "-V" => {
             println!("Rusty Outlook {}", env!("CARGO_PKG_VERSION"))

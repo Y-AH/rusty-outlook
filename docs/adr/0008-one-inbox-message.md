@@ -5,6 +5,8 @@ date: 2026-12-20
 
 # Read one Inbox message by explicit request
 
+[ADR 0011](0011-desktop-mail.md) supersedes the initial product and launch restrictions.
+
 ## Context
 
 At `3602f00` a [live GetConversationItems](../contracts/outlook-web.md#independent-read-checks-on-2026-12-20)

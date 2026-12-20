@@ -36,7 +36,7 @@ pub(super) fn boot_policy() -> String {
     )
 }
 
-fn login_document(url: &str) -> bool {
+pub(super) fn login_document(url: &str) -> bool {
     Url::parse(url).is_ok_and(|u| {
         u.scheme() == "https"
             && u.username().is_empty()

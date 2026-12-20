@@ -25,4 +25,4 @@ jobs:
           cargo +stable fmt --all --check
           cargo +stable clippy --workspace --all-targets --locked -- -D warnings
           cargo +stable test --workspace --locked
-          cargo +stable run --locked --quiet -- --demo
+          cargo +stable run --locked --no-default-features --quiet -- --demo

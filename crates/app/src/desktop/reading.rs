@@ -20,9 +20,7 @@ impl Reader {
         if self.config.is_some() {
             return format!("{} UTC", clock(time));
         }
-        jiff::Timestamp::try_from(time)
-            .map(|t| t.strftime("%Y-%m-%d · %H:%M UTC").to_string())
-            .unwrap_or_default()
+        local_time(time, "%Y-%m-%d · %H:%M")
     }
 
     fn message(&self, thread: Option<&Thread>, item: &Item) -> Div {

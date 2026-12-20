@@ -80,6 +80,7 @@ struct Request {
 }
 
 pub enum Update {
+    SigningIn,
     Snapshot {
         serial: u64,
         mail: Box<Mailbox>,
@@ -122,13 +123,16 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn start(config: Option<Config>) -> (Self, async_channel::Receiver<Update>) {
+    pub fn start(
+        config: Option<Config>,
+        interactive: bool,
+    ) -> (Self, async_channel::Receiver<Update>) {
         let (commands, incoming) = mpsc::channel();
         let (updates, receiver) = async_channel::unbounded();
         let cancel = Arc::new(Cancellation::default());
         let stop = cancel.clone();
         let join = thread::spawn(move || {
-            if let Err(error) = run(config, &stop, incoming, &updates) {
+            if let Err(error) = run(config, interactive, &stop, incoming, &updates) {
                 if config.is_none() && !stop.stop.load(Ordering::Acquire) {
                     report(description(State::Failed(error)));
                 }
@@ -440,6 +444,7 @@ impl Source {
 
 fn run(
     config: Option<Config>,
+    interactive: bool,
     cancel: &Cancellation,
     commands: mpsc::Receiver<Request>,
     updates: &async_channel::Sender<Update>,
@@ -510,7 +515,11 @@ fn run(
             mode,
         )
     } else {
-        let (session, mut inbox) = Session::connect(cancel.stop.clone())?;
+        if interactive {
+            report("Waiting for Microsoft sign-in");
+            let _ = updates.send_blocking(Update::SigningIn);
+        }
+        let (session, mut inbox) = Session::connect(cancel.stop.clone(), interactive)?;
         let mut mode = Mode {
             startup_page: inbox.previews_only,
             access: session.capabilities(),
@@ -705,6 +714,7 @@ impl Model {
             return;
         }
         match update {
+            Update::SigningIn => self.status = "Complete sign-in in the Microsoft window.",
             Update::Failed(error) => self.reset(State::Failed(error)),
             Update::Unavailable(reason) => {
                 self.reset(State::SignedOut);
@@ -749,9 +759,9 @@ impl Model {
 // errors, URLs, account strings or mailbox contents belong in diagnostics.
 fn connection_description(previews_only: bool) -> &'static str {
     if previews_only {
-        "Connected · Read only · Inbox previews only"
+        "Connected · Inbox loaded"
     } else {
-        "Connected · Read only · Independent Inbox read"
+        "Connected · Independent Inbox read"
     }
 }
 
@@ -800,11 +810,10 @@ fn report(message: &'static str) {
 pub fn description(state: State) -> &'static str {
     match state {
         State::SignedOut => "Signed out of Rusty Outlook on this device.",
-        State::AwaitingInteraction => {
-            "Checking your mailbox. Complete any Microsoft prompts in the separate Chromium window."
-        }
-        State::Connected => "Connected · Read only",
+        State::AwaitingInteraction => "Opening your mailbox…",
+        State::Connected => "Connected",
         State::Failed(error) => match error {
+            Error::InteractionRequired => "Sign in with Microsoft to open your mailbox.",
             Error::ReadUnavailable => "This read is unavailable in the current session.",
             Error::RecheckFailed => "Mailbox verification could not finish. Reconnect when online.",
             Error::Cancelled => "Read cancelled.",
@@ -867,7 +876,7 @@ mod tests {
     use super::*;
 
     fn start(name: &str) -> (Worker, async_channel::Receiver<Update>, Model) {
-        let (worker, updates) = Worker::start(Some(Config::parse(false, name).unwrap()));
+        let (worker, updates) = Worker::start(Some(Config::parse(false, name).unwrap()), false);
         let mut model = Model::default();
         model.apply(0, updates.recv_blocking().unwrap());
         (worker, updates, model)
@@ -915,8 +924,8 @@ mod tests {
     #[test]
     fn connection_message_distinguishes_the_two_inbox_paths() {
         for (scenario, expected) in [
-            ("previews", "Connected · Read only · Inbox previews only"),
-            ("", "Connected · Read only · Independent Inbox read"),
+            ("previews", "Connected · Inbox loaded"),
+            ("", "Connected · Independent Inbox read"),
         ] {
             let (_worker, _updates, model) = start(scenario);
             assert_eq!(connection_description(model.mode.startup_page), expected);

@@ -1,7 +1,7 @@
 # Rusty Outlook
 
 A Rust 2024 workspace for a native Outlook client. Use `--demo` for offline work.
-The experimental `--connect` mode uses a managed browser. Start with
+Normal startup uses a dedicated managed browser. Start with
 [CONTEXT.md](CONTEXT.md) for vocabulary and [docs/README.md](docs/README.md)
 for decisions, contracts and operations.
 
@@ -23,8 +23,8 @@ for decisions, contracts and operations.
   downloaded application bundles outside the repository.
 - The browser owns sign-in. Respect account policies and interactive prompts.
   Never replay captured credentials or attach to a personal browser profile.
-- Keep mailbox writes explicit. Reading a thread in the first milestone must
-  preserve read state. Separate sending mail and meeting responses from local
+- Keep mailbox writes explicit. Preserve unread state unless the user opts
+  into automatic marking. Test live writes only on approved disposable mail. Separate sending mail and meeting responses from local
   tests. Verify the account, action and recipients before any live write.
 - Keep local changes, commits, pushes and releases within the requested scope.
   The [CI workflow](.github/workflows/ci.yaml) only runs verification.
@@ -32,7 +32,7 @@ for decisions, contracts and operations.
 ## Design rules
 
 - Keep launch and presentation in [the app](crates/app/). Pure mailbox rules
-  belong in [outlook-core](crates/core/). Keep Chromium and service reads in
+  belong in [outlook-core](crates/core/). Keep Chromium and service operations in
   [outlook-web](crates/web/). Keep wire objects out of the views. Add storage
   when its first callers need it.
 - Parse identifiers at the adapter boundary. Preserve case and distinguish

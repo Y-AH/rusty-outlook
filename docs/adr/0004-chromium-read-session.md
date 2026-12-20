@@ -10,6 +10,8 @@ date: 2026-12-16
 startup POST's in-memory application authorization headers to accompany the
 typed same-origin reads. All other browser and read restrictions remain in force.
 
+[ADR 0011](0011-desktop-mail.md) supersedes the initial product and launch restrictions.
+
 ## Context
 
 [ADR 0001](0001-native-client-and-browser-session.md) leaves browser ownership

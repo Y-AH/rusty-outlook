@@ -12,7 +12,7 @@ use crate::navigation::{
 };
 use crate::{Error, Read, Result, Startup, Transport, pipe::Pipe, profile::Profile, wire};
 
-const LANDING: &str = "<!doctype html><meta charset=utf-8><title>Rusty Outlook</title><p>Rusty Outlook is checking this session. Keep this window open while using the native reader.</p>";
+const LANDING: &str = "<!doctype html><meta charset=utf-8><title>Rusty Outlook</title><p>Rusty Outlook is checking this session. You can return to the app.</p>";
 const INERT_POLICY: &str =
     "default-src 'none'; connect-src 'self'; base-uri 'none'; form-action 'none'";
 const SERVICE_PREFER: &str =
@@ -108,8 +108,10 @@ enum Navigation {
 pub(super) struct Browser {
     pipe: Pipe,
     session: String,
+    target: String,
     context: u64,
     auth: Option<SessionAuth>,
+    headless: bool,
 }
 
 fn field(data: &Value, key: &str) -> Result<String> {
@@ -137,10 +139,13 @@ fn startup_status(code: u64) -> Result<()> {
 }
 
 impl Browser {
-    pub fn open(cancelled: Arc<AtomicBool>) -> Result<Self> {
-        let pipe = Pipe::launch(Profile::open()?, cancelled, false)?;
+    pub fn open(cancelled: Arc<AtomicBool>, headless: bool) -> Result<Self> {
+        let pipe = Pipe::launch(Profile::open()?, cancelled, headless)?;
         let mut browser = Self::attach(pipe)?;
-        browser.sign_in(Navigation::Resume)?;
+        browser.headless = headless;
+        if headless {
+            browser.sign_in(Navigation::Resume)?;
+        }
         Ok(browser)
     }
 
@@ -185,9 +190,28 @@ impl Browser {
         Ok(Self {
             pipe,
             session,
+            target,
             context: 0,
             auth: None,
+            headless: true,
         })
+    }
+
+    pub(super) fn minimize(&mut self) {
+        let Ok(result) = self.pipe.call(
+            None,
+            "Browser.getWindowForTarget",
+            json!({"targetId":self.target}),
+        ) else {
+            return;
+        };
+        if let Some(id) = result["windowId"].as_i64() {
+            let _ = self.pipe.call(
+                None,
+                "Browser.setWindowBounds",
+                json!({"windowId":id,"bounds":{"windowState":"minimized"}}),
+            );
+        }
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -227,17 +251,25 @@ impl Browser {
         let deadline = Instant::now()
             + Duration::from_secs(if synthetic {
                 10
-            } else if mode == Navigation::Recheck {
+            } else if self.headless {
                 30
             } else {
                 900
             });
+        let mut login_deadline = None;
         let mut bootstrap_origin = None;
         let mut local_landing = None;
         let mut startup = None;
         let mut parked = false;
         let frame = loop {
-            let event = self.pipe.next(deadline)?;
+            // A Microsoft redirect can complete silently. Only a login page
+            // that stays open needs an interactive browser.
+            let event = match self.pipe.next(login_deadline.unwrap_or(deadline)) {
+                Err(Error::Offline) if login_deadline.is_some() => {
+                    return Err(Error::InteractionRequired);
+                }
+                result => result?,
+            };
             if event["id"] == nav
                 && (!event["result"]["errorText"].is_null() || !event["error"].is_null())
             {
@@ -283,7 +315,7 @@ impl Browser {
                         }
                         let route = destination(url, doc, main, interactive)?;
                         if mode == Navigation::Recheck && main && route == Destination::Login {
-                            return Err(Error::Expired);
+                            return Err(Error::InteractionRequired);
                         }
                         if !synthetic && route != Destination::Block {
                             self.pipe.send(
@@ -332,6 +364,13 @@ impl Browser {
                     }
                     if frame["unreachableUrl"].is_string() {
                         return Err(Error::Offline);
+                    }
+                    if self.headless {
+                        if crate::navigation::login_document(&url) {
+                            login_deadline.get_or_insert(Instant::now() + Duration::from_secs(6));
+                        } else {
+                            login_deadline = None;
+                        }
                     }
                     if frame["id"] != main_frame {
                         return Err(Error::Browser);
@@ -514,6 +553,11 @@ impl Browser {
 
 impl Transport for Browser {
     fn startup(&mut self) -> Result<Startup> {
+        if !self.headless {
+            return self
+                .sign_in(Navigation::Interactive)?
+                .ok_or(Error::StartupResponse);
+        }
         match self.fetch(Read::Startup, startup_status) {
             Err(Error::StartupUnauthorized | Error::StartupExpired | Error::StartupRedirect) => {
                 self.sign_in(Navigation::Interactive)?

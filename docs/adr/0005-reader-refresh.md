@@ -5,6 +5,8 @@ date: 2026-12-16
 
 # Publish mailbox snapshots from a serial reader worker
 
+[ADR 0011](0011-desktop-mail.md) supersedes the initial product and launch restrictions.
+
 ## Context
 
 A slow thread or page can arrive after navigation, account changes or sign-out.

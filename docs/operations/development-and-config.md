@@ -17,18 +17,18 @@ cargo run --locked --offline -- --demo
 
 | Invocation | Behavior |
 |---|---|
-| `cargo run --quiet --locked` | Print usage. |
+| `cargo run --quiet --locked` | Open the primary mailbox. |
 | `cargo run --quiet --locked -- --help` | List supported options. |
 | `cargo run --quiet --locked -- --version` | Print the workspace package version. |
-| `cargo run --quiet --locked -- --demo` | Print two synthetic conversation rows and exit. |
-| `cargo run --locked --features desktop -- --demo` | Open the GPUI reader with the same synthetic mailbox. |
-| `cargo run --locked -- --demo-persistent` | Create or reopen the first SQLite demo and print the Inbox. |
+| `cargo run --quiet --locked -- --demo` | Open an in-memory desktop fixture. |
+| `cargo run --locked --no-default-features -- --demo` | Print two synthetic rows and exit. |
+| `cargo run --locked -- --demo-persistent` | Create or reopen the first SQLite demo and display the Inbox. |
 | `cargo run --locked --features desktop -- --demo-persistent offline` | Read a previously saved synthetic mailbox. |
 | `cargo run --locked -- --forget-demo` | Remove the first demo account. Append `switch` for the second. |
-| `cargo run --locked --features desktop -- --connect` | Start the experimental primary-mailbox reader and managed sign-in. |
+| `cargo run --locked --features desktop -- --connect` | Compatibility alias for normal launch. |
 | `cargo run --locked --features desktop -- --sign-out` | Remove the locally managed profile when the reader is closed. |
 
-The optional `desktop` feature builds GPUI with Wayland and X11 support.
+The default `desktop` feature builds GPUI with Wayland and X11 support.
 Use a Linux graphical session with graphics drivers, system fonts and the
 development libraries for Fontconfig, XKB Common and XKB Common X11.
 For a smaller debug build, prefix desktop commands with
@@ -48,10 +48,10 @@ browser. Cargo writes build artifacts under its target directory.
 
 | Package | Responsibility | Focused command |
 |---|---|---|
-| [rusty-outlook](../../crates/app/) | Launch, synthetic provider, terminal output, live worker and optional desktop reader | `cargo test --locked -p rusty-outlook` |
+| [rusty-outlook](../../crates/app/) | Launch, synthetic provider, terminal output, live worker and desktop application | `cargo test --locked -p rusty-outlook` |
 | [outlook-core](../../crates/core/) | Pure mailbox rules and tests | `cargo test --locked -p outlook-core` |
 | [outlook-store](../../crates/store/) | Synthetic SQLite migrations and scoped snapshots | `cargo test --locked -p outlook-store` |
-| [outlook-web](../../crates/web/) | Managed Chromium and read-only Outlook Web requests | `cargo test --locked -p outlook-web` |
+| [outlook-web](../../crates/web/) | Managed Chromium and typed Outlook Web operations | `cargo test --locked -p outlook-web` |
 
 Commit `Cargo.lock` with intentional dependency changes. Use the
 [repository checks](../../README.md#verify) before handoff. The
@@ -62,7 +62,7 @@ tests and the demo on pull requests or manual dispatch. It has no release job.
 
 On Linux the live feature selects the first installed executable from
 `/usr/bin/google-chrome`, `/usr/bin/chromium` and `/usr/bin/chromium-browser`.
-It uses a visible sandboxed child and private pipe. GPU acceleration is off
+It uses a headless or interactive sandboxed child and private pipe. GPU acceleration is off
 for that browser after a renderer failure on the development machine.
 No external debug endpoint, existing browser profile or authentication input
 can be supplied. Managed browser or account policies may prevent this flow.

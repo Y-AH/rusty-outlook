@@ -5,6 +5,8 @@ date: 2026-12-20
 
 # Check each independent read under the original session
 
+[ADR 0011](0011-desktop-mail.md) supersedes the initial product and launch restrictions.
+
 ## Context
 
 The [live Inbox](../tracker.md#connection-check-on-2026-12-20) proves access

@@ -1,6 +1,6 @@
 # Rusty Outlook
 
-The first client milestone is a read-only mailbox. See the
+The client targets everyday mail and calendar use. See the
 [project context](docs/context.md) for the investigation and the
 [mailbox contract](docs/contracts/mailbox.md) for behavioral examples.
 
@@ -64,4 +64,4 @@ external server and needs a separate loading policy.
 ### Draft and send
 
 Saving a draft can change the server mailbox. Sending requests delivery to
-recipients. Both operations fall outside read-only mode.
+recipients. Treat save and delivery as separate writes. Never retry uncertain delivery automatically.

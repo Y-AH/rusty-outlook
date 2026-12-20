@@ -2,7 +2,7 @@
 
 ## Check the offline demo
 
-1. Run `cargo run --offline --quiet --locked -- --demo` at the repository root.
+1. Run `cargo run --offline --quiet --locked --no-default-features -- --demo` at the repository root.
 2. Compare the result with the expected synthetic output below.
 3. Run `cargo test --locked -p outlook-core unread` if the second row changes.
    Its two unread messages are outside the selected folder.
@@ -15,7 +15,7 @@ Read    Lunch plans
 
 ## Check the desktop reader
 
-1. Run `cargo run --locked --features desktop -- --demo` in a Linux graphical
+1. Run `cargo run --locked -- --demo` in a Linux graphical
    session. The Inbox should have six rows, including one **Lunch plans** row.
 2. Open **Design review**. Check for the Inbox and Sent Items messages. Use
    **Page Down** and **Page Up** in a short window. The Inbox badge stays at
@@ -95,7 +95,7 @@ account owner handles interactive sign-in. Stop on a policy refusal.
    from a monitored test sender. Record baseline test-host hits and receipts
    separately to account for automated scanning. Do not create or send
    anything from this client.
-2. Run `cargo run --locked --features desktop -- --connect`. Check that a
+2. Run `cargo run --locked -- --connect`. Check that a
    separate Chromium window opens. Complete normal sign-in and MFA there.
    Choose any supported method that Microsoft offers in that window.
    For a [phone passkey](https://learn.microsoft.com/en-us/entra/identity/authentication/how-to-sign-in-passkey),
@@ -147,7 +147,7 @@ account owner handles interactive sign-in. Stop on a policy refusal.
    change account policies to simulate denial.
 6. Click **Sign out locally**. Verify that the profile directory is gone.
    For cleanup with the app closed, use
-   `cargo run --locked --features desktop -- --sign-out`. This forgets local
+   `cargo run --locked -- --sign-out`. This forgets local
    state. OS or organizational single sign-on can still recognize an account.
    Relaunch only if authorized and confirm no previous mailbox appears
    before fresh verification.
@@ -215,9 +215,9 @@ shell for the restart. These commands use synthetic data only.
 ```bash
 cargo test --locked -p outlook-store
 cargo run --locked -- --demo-persistent
-cargo run --locked --features desktop -- --demo-persistent
-cargo run --locked --features desktop -- --demo-persistent interrupted
-cargo run --locked --features desktop -- --demo-persistent offline
+cargo run --locked -- --demo-persistent
+cargo run --locked -- --demo-persistent interrupted
+cargo run --locked -- --demo-persistent offline
 cargo run --locked -- --demo-persistent offline
 cargo run --locked -- --demo-persistent switch
 cargo run --locked -- --demo-persistent interrupted
@@ -244,17 +244,17 @@ fresh state for the original failed reply. An offline persistent launch
 without an existing snapshot must report missing mail.
 
 ```bash
-cargo run --locked --features desktop -- --demo slow
-cargo run --locked --features desktop -- --demo network
-cargo run --locked --features desktop -- --demo offline
-cargo run --locked --features desktop -- --demo interrupted
-cargo run --locked --features desktop -- --demo expired
-cargo run --locked --features desktop -- --demo unauthorized
-cargo run --locked --features desktop -- --demo previews
-cargo run --locked --features desktop -- --demo guarded
-cargo run --locked --features desktop -- --demo denied
-cargo run --locked --features desktop -- --demo partial
-cargo run --locked --features desktop -- --demo switch
+cargo run --locked -- --demo slow
+cargo run --locked -- --demo network
+cargo run --locked -- --demo offline
+cargo run --locked -- --demo interrupted
+cargo run --locked -- --demo expired
+cargo run --locked -- --demo unauthorized
+cargo run --locked -- --demo previews
+cargo run --locked -- --demo guarded
+cargo run --locked -- --demo denied
+cargo run --locked -- --demo partial
+cargo run --locked -- --demo switch
 ```
 
 Switch folders during the slow refresh or press **Esc**. The previous

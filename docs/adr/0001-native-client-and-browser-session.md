@@ -5,6 +5,8 @@ date: 2026-12-16
 
 # Native client with browser-managed sign-in
 
+[ADR 0011](0011-desktop-mail.md) supersedes the initial product and launch restrictions.
+
 ## Context
 
 The client should follow the Rusty Teams desktop model and work without a new

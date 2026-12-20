@@ -9,6 +9,8 @@ date: 2026-12-20
 startup POST's in-memory application authorization headers to the typed
 same-origin reads.
 
+[ADR 0011](0011-desktop-mail.md) supersedes the initial product and launch restrictions.
+
 ## Context
 
 The [cookie-only handoff](0004-chromium-read-session.md) reported HTTP 401

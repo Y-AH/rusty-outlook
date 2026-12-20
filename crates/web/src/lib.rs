@@ -29,6 +29,7 @@ pub enum StartupCheck {
 /// contain URLs, headers, authentication responses or entire messages.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
+    InteractionRequired,
     Cancelled,
     ReadUnavailable,
     RecheckFailed,
@@ -434,8 +435,15 @@ pub struct Session {
 impl Session {
     pub fn connect(
         cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        interactive: bool,
     ) -> Result<(Self, Inbox)> {
-        let (service, inbox) = Service::connect(browser::Browser::open(cancelled)?)?;
+        let browser = browser::Browser::open(cancelled, !interactive)?;
+        let (mut service, inbox) = Service::connect(browser)?;
+        if interactive {
+            // Keep this exact session. Closing the browser here can discard
+            // session cookies before the first mailbox view is published.
+            service.transport.minimize();
+        }
         Ok((Self { service }, inbox))
     }
 

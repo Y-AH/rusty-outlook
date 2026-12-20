@@ -1,4 +1,12 @@
+mod instance;
 mod reading;
+
+use signal_hook::consts::{SIGINT, SIGTERM};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Duration;
 
 use std::{cell::Cell, collections::HashMap, process::ExitCode, rc::Rc, time::SystemTime};
 
@@ -54,11 +62,35 @@ pub fn run(config: Option<Config>) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+    let instance = if config.is_none() {
+        match instance::Instance::claim() {
+            Ok(Some(primary)) => Some(primary),
+            Ok(None) => return ExitCode::SUCCESS,
+            Err(_) => {
+                eprintln!("Could not open the Outlook activation socket in XDG_RUNTIME_DIR.");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+    let shutdown = Arc::new(AtomicBool::new(false));
+    for signal in [SIGINT, SIGTERM] {
+        let _ = signal_hook::flag::register(signal, shutdown.clone());
+    }
     let status = Rc::new(Cell::new(ExitCode::SUCCESS));
     let result = status.clone();
     gpui_platform::application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
+            app_id: Some(
+                if config.is_some() {
+                    "rusty-outlook-demo"
+                } else {
+                    "rusty-outlook"
+                }
+                .into(),
+            ),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
                 size(px(1160.), px(740.)),
@@ -113,10 +145,26 @@ pub fn run(config: Option<Config>) -> ExitCode {
             })
         });
         cx.spawn(async move |cx| {
-            if let Err(error) = open.await {
-                eprintln!("Could not open Rusty Outlook: {error}");
+            let Ok(handle) = open.await else {
+                eprintln!("Could not open Rusty Outlook.");
                 result.set(ExitCode::FAILURE);
                 cx.update(|cx| cx.quit());
+                return;
+            };
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                if shutdown.load(Ordering::Relaxed) {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    break;
+                }
+                if instance.as_ref().is_some_and(instance::Instance::activated) {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        cx.activate(true);
+                        window.activate_window();
+                    });
+                }
             }
         })
         .detach();
@@ -161,12 +209,23 @@ impl Reader {
         self.worker = None;
         self.positions.clear();
         self.folder_scroll = ScrollHandle::new();
+        let interactive = matches!(
+            self.model.state,
+            Some(
+                State::SignedOut
+                    | State::Failed(
+                        outlook_web::Error::InteractionRequired
+                            | outlook_web::Error::Expired
+                            | outlook_web::Error::StartupExpired
+                    )
+            )
+        );
         self.model.reset(State::AwaitingInteraction);
         self.selected = None;
         self.list_scroll = UniformListScrollHandle::new();
         self.body_scroll = ScrollHandle::new();
         let generation = self.model.generation;
-        let (worker, updates) = Worker::start(self.config);
+        let (worker, updates) = Worker::start(self.config, interactive);
         self.worker = Some(worker);
         cx.spawn(async move |this, cx| {
             while let Ok(update) = updates.recv().await {
@@ -484,7 +543,7 @@ impl Reader {
 
     fn status(&self) -> String {
         let Some(mail) = &self.model.mail else {
-            return "Read only".into();
+            return String::new();
         };
         let status = if self.model.pending.is_some() {
             "Syncing…"
@@ -493,7 +552,7 @@ impl Reader {
         };
         let last = mail
             .synced_at
-            .map(|t| format!(" · {} UTC", clock(t)))
+            .map(|t| format!(" · {}", local_time(t, "%H:%M")))
             .unwrap_or_default();
         format!("{} · {status}{last}", self.model.address)
     }
@@ -1082,13 +1141,24 @@ fn time_label(row: &Conversation, demo: bool) -> String {
     let Ok(time) = jiff::Timestamp::try_from(row.received_at) else {
         return "—".into();
     };
-    let today = jiff::Timestamp::now().strftime("%F").to_string();
-    let format = if time.strftime("%F").to_string() == today {
+    let time = time.to_zoned(jiff::tz::TimeZone::system());
+    let today = jiff::Zoned::now().date();
+    let format = if time.date() == today {
         "%H:%M"
     } else {
         "%Y-%m-%d"
     };
     time.strftime(format).to_string()
+}
+
+fn local_time(time: SystemTime, format: &str) -> String {
+    jiff::Timestamp::try_from(time)
+        .map(|t| {
+            t.to_zoned(jiff::tz::TimeZone::system())
+                .strftime(format)
+                .to_string()
+        })
+        .unwrap_or_default()
 }
 
 fn clock(time: SystemTime) -> String {

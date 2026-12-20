@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Rusty Outlook
+GenericName=Email
+Comment=Read and manage your Outlook mailbox
+Exec=rusty-outlook
+Icon=rusty-outlook
+StartupWMClass=rusty-outlook
+Terminal=false
+Categories=Network;Email;
+Keywords=Mail;Inbox;Microsoft;
