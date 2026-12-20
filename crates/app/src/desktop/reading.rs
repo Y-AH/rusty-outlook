@@ -134,15 +134,11 @@ impl Reader {
             )
             .when_some(note, |d, label| d.child(self.detail(label.into())))
             .child(
-                div()
-                    .line_height(px(23.))
-                    .children(text.splitn(256, "\n\n").map(|paragraph| {
-                        div()
-                            .w_full()
-                            .mb_4()
-                            .when(rtl(paragraph), |d| d.text_right())
-                            .child(paragraph.to_owned())
-                    })),
+                div().line_height(px(23.)).children(
+                    text.splitn(256, "\n\n")
+                        .enumerate()
+                        .map(|(i, paragraph)| self.paragraph(paragraph, index * 256 + i, cx)),
+                ),
             )
     }
 
@@ -272,6 +268,9 @@ impl Reader {
     }
 
     pub(super) fn reading_pane(&self, cx: &mut Context<Self>) -> Div {
+        if let Some(link) = &self.review_link {
+            return self.link_prompt(link, cx);
+        }
         if self.search.is_some() {
             return self.empty("Select a search result");
         }

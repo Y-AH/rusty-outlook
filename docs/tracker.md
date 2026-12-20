@@ -185,7 +185,7 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 | 1. Connectivity | Connected | Verify prompt-free restart, expiry, denial and local sign-out. |
 | 2. Sync and storage | Synthetic checks passed | Real storage is gated. Confirm deletion semantics and live checkpoint behavior before extending the cache. |
 | 3. Native reader | Live Inbox displayed | Physical GNOME scaling, accessibility and full thread display remain to be checked. |
-| 4. Reading and attachments | In progress | Plain text and preview fallback work offline. Verify isolated rendering, inline resources, downloads and search. |
+| 4. Reading and attachments | In progress | Text extraction, lists, tables, local search and HTTPS link recognition tested offline. Verify link opening, inline resources and downloads. |
 | Initial live reading | Complete | Continue daily-use work under ADR 0011. |
 | 5. Mailbox actions | Tested offline | Item, folder-scoped thread and bulk read status, partial result handling, receipt suppression, conversation move to Archive, Deleted Items, Inbox or another folder, stale target rejection and no replay. Verify with disposable mail. |
 | 6. Compose | Local editor tested offline | [Session draft](contracts/mailbox.md#compose-a-session-draft), explicit recipient fields, reply history, plain-text lists and local suggestions. Checked keyboard entry, resume, reply, close prompt and narrow layout in isolated GPUI. File picker interaction, service drafts, upload, recovery and delivery need verification. |

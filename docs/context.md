@@ -17,7 +17,10 @@ the desktop client.
 reference for a Rust desktop application with a native interface, an isolated
 browser profile and a local cache. The reviewed checkout was `67103ece` on
 `main`. The installed application pointed to v0.10.1, so the corresponding
-upstream source was also checked.
+upstream source was also checked. On 2026-12-20 the updated checkout at
+`c375a5e` informed [normal launch](adr/0011-desktop-mail.md) and window
+activation. Outlook retains browser-managed cookie lifetime and its own
+private pipe. It never adopts Teams profile or authentication state.
 
 | Area | What the review found | Approach here |
 |---|---|---|

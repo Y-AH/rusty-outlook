@@ -53,6 +53,7 @@ impl Reader {
         };
         let id = row.id.clone();
         self.cancel(cx);
+        self.review_link = None;
         self.move_menu = None;
         if let Some(index) = self.batch.iter().position(|i| i == &id) {
             self.batch.remove(index);
@@ -111,7 +112,9 @@ impl Reader {
     }
 
     pub(super) fn auto_mark(&mut self, cx: &mut Context<Self>) {
-        if !self.batch.is_empty()
+        if self.composing()
+            || self.review_link.is_some()
+            || !self.batch.is_empty()
             || !self.auto_read
             || self.search.is_some()
             || !self.can_change_read_state()

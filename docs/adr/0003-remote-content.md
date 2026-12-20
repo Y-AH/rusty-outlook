@@ -18,14 +18,20 @@ fetch a URL supplied by a message. This applies to every host, including
 URLs that resemble mailbox service endpoints. Keep mailbox requests under
 the control of the service adapter and outside the renderer.
 
-The current reader takes only inert text from the [item model](../../crates/core/src/thread.rs).
-It skips HTML bodies, displays links as text and uses compiled-in interface
-icons. It has no remote-content override. Any future support for loading
-external content must require explicit user action and keep the default off.
+[ADR 0009](0009-inert-message-text.md) permits local conversion of HTML
+to text. The native client never creates a browser document from a message.
+Keep embedded resources and HTML attributes out of the reading pane.
+
+## Amendment on 2026-12-20
+
+Allow a visible absolute HTTPS address in a message to open in the desktop's
+default browser only after the user clicks the text and confirms the parsed
+destination. Show the domain, full address and tracking warning first.
+Do not use the managed authentication browser. Previewing a link does no
+network work. Keep links inert in offline fixtures.
 
 ## Consequences
 
-HTML-only messages may show only an excerpt or an unavailable state. Inline
-attachments remain unavailable until a mailbox-scoped local resolver exists.
-Test with a synthetic tracking pixel and check for outbound requests using
-the [runbook](../operations/runbook.md#check-the-desktop-reader).
+Rich HTML, inline resources and links whose destinations are hidden behind
+labels remain unavailable. Verify the tracking boundary with a synthetic
+pixel and a socket trace in the [runbook](../operations/runbook.md#check-the-desktop-reader).

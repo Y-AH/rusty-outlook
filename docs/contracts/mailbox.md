@@ -55,7 +55,7 @@ The [page tests](../../crates/core/tests/mailbox.rs),
 | Mixed batch | One item succeeds and another fails. | Keep the successful item and offer a retry for the failed item. |
 | Stale view | A slow Inbox response arrives after moving to Sent. | Keep the active Sent view selected and its contents intact. |
 | Default opening behavior | A user opens an unread conversation. | Issue no mailbox mutation or receipt. Preserve the unread state. |
-| Remote content | HTML contains tracking images, scripts or styles. | Extract inert text, keep plain URLs inert and fetch nothing from the message. |
+| Remote content | HTML contains tracking images, scripts or styles. | Extract inert text, require confirmation for visible HTTPS links and fetch nothing on display. |
 
 ## Primary mailbox
 

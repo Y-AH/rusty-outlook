@@ -40,7 +40,8 @@ linking its test, observation or accepted ADR and updating the [tracker](tracker
 
 ## Local decisions
 
-- The first delivery targets one primary mailbox and read-only mail on Linux.
+- The Linux client targets one primary mailbox with explicit actions and
+  native composition under [ADR 0011](adr/0011-desktop-mail.md).
 - Sign-in must work without a new Entra application registration. See
   [ADR 0001](adr/0001-native-client-and-browser-session.md).
 - Synthetic SQLite snapshots are accepted in

@@ -62,6 +62,7 @@ impl Reader {
             return;
         }
         self.drawer = false;
+        self.review_link = None;
         self.move_menu = None;
         self.batch.clear();
         self.search = self.search.is_none().then(Search::default);

@@ -1,6 +1,7 @@
 mod actions;
 mod compose;
 mod instance;
+mod links;
 mod panes;
 mod reading;
 mod search;
@@ -136,6 +137,7 @@ pub fn run(config: Option<Config>) -> ExitCode {
                         LIGHT
                     },
                     composer: None,
+                    review_link: None,
                     auto_page: true,
                     auto_read: false,
                     auto_read_request: None,
@@ -202,6 +204,7 @@ struct Position {
 }
 
 struct Reader {
+    review_link: Option<url::Url>,
     composer: Option<Box<compose::Composer>>,
     auto_page: bool,
     auto_read: bool,
@@ -288,6 +291,7 @@ impl Reader {
             config.scenario = Scenario::Ready;
         }
         self.expanded = false;
+        self.review_link = None;
         self.composer = None;
         self.auto_read = false;
         self.auto_read_request = None;
@@ -368,6 +372,7 @@ impl Reader {
                                 reader.move_menu = None;
                             }
                         } else {
+                            reader.review_link = None;
                             reader.composer = None;
                             reader.move_menu = None;
                             reader.account_menu = false;
@@ -412,6 +417,7 @@ impl Reader {
         self.batch.clear();
         self.move_menu = None;
         self.search = None;
+        self.review_link = None;
         self.composer = None;
         self.auto_read = false;
         self.auto_read_request = None;
@@ -523,6 +529,7 @@ impl Reader {
             return;
         }
         self.drawer = false;
+        self.review_link = None;
         self.batch.clear();
         self.search = None;
         self.move_menu = None;
@@ -575,6 +582,7 @@ impl Reader {
         };
         let id = row.id.clone();
         self.batch.clear();
+        self.review_link = None;
         let changed = self.selected != Some(index);
         if changed {
             self.move_menu = None;
@@ -639,6 +647,13 @@ impl Reader {
         if key.modifiers.control && key.key == "w" {
             if self.allow_close(cx) {
                 window.remove_window();
+            }
+            return;
+        }
+        if self.review_link.is_some() {
+            if key.key == "escape" {
+                self.review_link = None;
+                cx.notify();
             }
             return;
         }

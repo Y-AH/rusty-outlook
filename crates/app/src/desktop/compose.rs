@@ -134,6 +134,7 @@ impl Reader {
         }
         self.account_menu = false;
         self.search = None;
+        self.review_link = None;
         self.move_menu = None;
         self.batch.clear();
         cx.notify();
@@ -156,6 +157,7 @@ impl Reader {
         if let Some(draft) = Draft::respond(kind, item, &row.subject, &self.model.address) {
             self.composer = Some(Box::new(Composer::new(draft, self.mail())));
             self.account_menu = false;
+            self.review_link = None;
             self.move_menu = None;
             cx.notify();
         }

@@ -41,7 +41,8 @@ unavailable.
 
 The app checks the primary mailbox identity before showing mail. Message text
 is rendered locally with [remote content blocked](docs/adr/0003-remote-content.md).
-Mail is held in memory. Your account policy determines whether sign-in
+Click a visible HTTPS link to review its destination before opening it in
+your default browser. Mail is held in memory. Your account policy determines whether sign-in
 survives a restart. See the [tracker](docs/tracker.md) for verified features.
 
 ## Verify
