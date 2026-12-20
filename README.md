@@ -23,7 +23,8 @@ and retain browser-managed sign-in state. **Sign out locally** removes only
 the dedicated profile. It does not revoke other Microsoft sessions.
 
 Select folders and conversations to read mail. Scroll to load older messages.
-Use **Refresh** or **F5** for an immediate update. **Account** shows the
+Use **Ctrl+F** to search loaded mail in the active folder. Drag pane dividers
+to resize them. Use **Refresh** or **F5** for an immediate update. **Account** shows the
 signed-in address and session settings. Mark a single message read or unread
 in its header. The conversation toolbar applies to the current folder.
 Use **Move…** to archive, move to Deleted Items or restore to a chosen

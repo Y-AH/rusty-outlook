@@ -1,6 +1,9 @@
 mod actions;
 mod instance;
+mod panes;
 mod reading;
+mod search;
+use panes::{Divider, Panes};
 
 use signal_hook::consts::{SIGINT, SIGTERM};
 use std::sync::{
@@ -129,6 +132,8 @@ pub fn run(config: Option<Config>) -> ExitCode {
                     },
                     auto_page: true,
                     auto_read: false,
+                    search: None,
+                    panes: Panes::default(),
                     move_menu: None,
                     account_menu: false,
                     expanded: false,
@@ -189,6 +194,8 @@ struct Position {
 struct Reader {
     auto_page: bool,
     auto_read: bool,
+    search: Option<search::Search>,
+    panes: Panes,
     move_menu: Option<actions::MoveMenu>,
     account_menu: bool,
     expanded: bool,
@@ -254,6 +261,7 @@ impl Reader {
         self.account_menu = false;
         self.auto_page = true;
         self.positions.clear();
+        self.search = None;
         self.folder_scroll = ScrollHandle::new();
         let interactive = matches!(
             self.model.state,
@@ -294,6 +302,7 @@ impl Reader {
                         }
                         reader.model.apply(generation, update);
                         if reader.model.mail.is_some() {
+                            reader.update_search();
                             if first && reader.config.is_some() {
                                 if reader
                                     .config
@@ -329,6 +338,7 @@ impl Reader {
                         } else {
                             reader.move_menu = None;
                             reader.account_menu = false;
+                            reader.search = None;
                         }
                         cx.notify();
                     })
@@ -364,6 +374,7 @@ impl Reader {
         self.model.reset(State::SignedOut);
         self.selected = None;
         self.positions.clear();
+        self.search = None;
         self.folder_scroll = ScrollHandle::new();
         let worker = self.worker.take();
         let cleanup = cx.background_spawn(async move {
@@ -472,6 +483,7 @@ impl Reader {
             return;
         }
         self.drawer = false;
+        self.search = None;
         self.move_menu = None;
         self.auto_page = true;
         cx.notify();
@@ -581,6 +593,14 @@ impl Reader {
         let key = &event.keystroke;
         if key.modifiers.control && key.key == "w" {
             window.remove_window();
+            return;
+        }
+        if key.modifiers.control && key.key == "f" {
+            self.toggle_search(cx);
+            return;
+        }
+        if self.search.is_some() {
+            self.search_key(key, cx);
             return;
         }
         if !event.is_held
@@ -764,9 +784,7 @@ impl Reader {
         div()
             .flex()
             .flex_col()
-            .w(gpui::relative(0.15))
-            .min_w(px(198.))
-            .max_w(px(280.))
+            .w(px(self.panes.folders()))
             .flex_shrink_0()
             .bg(rgb(self.colors.sidebar))
             .border_r_1()
@@ -795,11 +813,16 @@ impl Reader {
             )
     }
 
-    fn conversation_row(&self, index: usize, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn conversation_row(
+        &self,
+        index: usize,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let hover = self.colors.sidebar;
         let row = &self.folder().rows()[index];
         let unread = row.unread.is_unread_in_folder();
-        let selected = self.selected == Some(index);
+
         let clip = "M8 12l6-6a3 3 0 0 1 4 4L9 19a4 4 0 0 1-6-6l9-9a6 6 0 0 1 8 8l-8 8";
         div()
             .id(("row", index))
@@ -882,10 +905,30 @@ impl Reader {
                             .child(single_line(&row.preview)),
                     ),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.select_row(index, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.search = None;
+                this.select_row(index, cx)
+            }))
+    }
+
+    fn list_pane(&self) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .w(px(if self.compact {
+                275.
+            } else {
+                self.panes.list()
+            }))
+            .flex_shrink_0()
+            .border_r_1()
+            .border_color(rgb(self.colors.border))
     }
 
     fn conversations(&self, cx: &mut Context<Self>) -> Div {
+        if let Some(search) = &self.search {
+            return self.search_results(search, cx);
+        }
         let folder = self.folder();
         let count = folder.rows().len();
         let list = uniform_list(
@@ -901,22 +944,13 @@ impl Reader {
                     this.more(cx);
                 }
                 range
-                    .map(|index| this.conversation_row(index, cx))
+                    .map(|index| this.conversation_row(index, this.selected == Some(index), cx))
                     .collect::<Vec<_>>()
             }),
         )
         .track_scroll(&self.list_scroll)
         .flex_1();
-        div()
-            .flex()
-            .flex_col()
-            .when(self.compact, |d| d.w(px(275.)))
-            .when(!self.compact, |d| {
-                d.w(gpui::relative(0.27)).min_w(px(322.)).max_w(px(540.))
-            })
-            .flex_shrink_0()
-            .border_r_1()
-            .border_color(rgb(self.colors.border))
+        self.list_pane()
             .child(
                 self.header()
                     .px_5()
@@ -964,6 +998,7 @@ impl Reader {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.panes.layout(window.viewport_size().width.into());
         self.compact = window.viewport_size().width < px(940.);
         if !self.compact {
             self.drawer = false;
@@ -978,6 +1013,11 @@ impl Render for Reader {
             .text_size(px(15.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
+            .on_mouse_move(cx.listener(Self::drag_pane))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.panes.dragging = None),
+            )
             .child(self.titlebar(window, cx))
             .when(self.account_menu, |d| {
                 d.child(
@@ -1025,9 +1065,13 @@ impl Render for Reader {
                         .flex_1()
                         .min_h_0()
                         .when(!self.compact || self.drawer, |d| d.child(self.sidebar(cx)))
+                        .when(!self.compact, |d| {
+                            d.child(self.divider(Divider::Folders, cx))
+                        })
                         .when(!self.compact || !self.drawer, |d| {
                             d.child(self.conversations(cx))
                         })
+                        .when(!self.compact, |d| d.child(self.divider(Divider::List, cx)))
                         .child(self.reading_pane(cx)),
                 )
             })
@@ -1233,9 +1277,12 @@ impl Reader {
                                 "M12 3 4 6v6q0 5 8 9 8-4 8-9V6z M8 12l3 3 5-6",
                                 self.colors.accent,
                             ))
-                            .child("Remote content blocked"),
+                            .when(!self.compact, |d| d.child("Remote content blocked")),
                     ),
             )
+            .when(self.model.mail.is_some(), |d| {
+                d.child(self.search_field(cx))
+            })
             .when(self.compact && self.model.mail.is_some(), |d| {
                 d.child(
                     line()

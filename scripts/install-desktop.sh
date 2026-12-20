@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 data=${XDG_DATA_HOME:-"$HOME/.local/share"}
 bin="$HOME/.local/bin"
 cargo build --locked
-install -Dm755 "${CARGO_TARGET_DIR:-target}/debug/rusty-outlook" "$bin/rusty-outlook"
+install -s -Dm755 "${CARGO_TARGET_DIR:-target}/debug/rusty-outlook" "$bin/rusty-outlook"
 install -Dm644 packaging/rusty-outlook.svg "$data/icons/hicolor/scalable/apps/rusty-outlook.svg"
 entry="$data/applications/rusty-outlook.desktop"
 install -Dm644 packaging/rusty-outlook.desktop "$entry"

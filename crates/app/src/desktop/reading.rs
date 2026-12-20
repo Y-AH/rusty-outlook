@@ -253,6 +253,9 @@ impl Reader {
     }
 
     pub(super) fn reading_pane(&self, cx: &mut Context<Self>) -> Div {
+        if self.search.is_some() {
+            return self.empty("Select a search result");
+        }
         let Some(row) = self.selected.and_then(|i| self.folder().rows().get(i)) else {
             return self.empty("Select a conversation");
         };

@@ -19,7 +19,7 @@ Repeated automatic refreshes completed over ten minutes. The silent restart reac
 
 Checked a second launch and clean child exit. In isolated Xwayland, inspected
 light and narrow dark layouts, mixed-direction text, automatic Archive paging
-through journal 100 and selection after refresh. Accessibility bus unavailable.
+through journal 100 and selection after refresh. Checked Ctrl+F search, result activation, folder destination picker and message actions on synthetic data in wide light and 680-pixel dark layouts. Accessibility bus unavailable.
 
 ## Current work
 

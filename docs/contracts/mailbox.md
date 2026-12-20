@@ -80,6 +80,15 @@ replies from a superseded worker, including a pending Inbox. The
 partial retry and unread preservation with synthetic data. Live effects
 are still unverified.
 
+## Search and panes
+
+Ctrl+F filters the current folder's loaded conversations by sender, subject,
+preview, cached message text and attachment names. Queries stay in memory
+and never trigger a service search. Enter opens a result and Escape restores
+the old list. Drag either vertical divider in wide layouts and double-click
+it to restore the default width. Lists and table cells retain structural
+separators when converting HTML to inert text.
+
 ## Read state and message details
 
 Message actions target one eligible non-draft message in the active folder.

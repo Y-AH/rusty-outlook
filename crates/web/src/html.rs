@@ -88,6 +88,8 @@ pub(super) fn plain(source: &str) -> Option<String> {
     let mut text = Text::default();
     let mut ignored = None;
     let mut pre = 0usize;
+    let mut lists: Vec<Option<usize>> = Vec::new();
+    let mut cells: Vec<usize> = Vec::new();
     for edge in document.tree.root().traverse() {
         let (node, opening) = match edge {
             Edge::Open(node) => (node, true),
@@ -104,9 +106,41 @@ pub(super) fn plain(source: &str) -> Option<String> {
             Node::Element(element) if opening && skip(element) => ignored = Some(node.id()),
             Node::Element(element) => match element.name() {
                 "br" if opening => text.breaks = (text.breaks + 1).min(2),
-                "td" | "th" => text.space = true,
+                "tr" => {
+                    text.breaks = text.breaks.max(1);
+                    if opening {
+                        cells.push(0);
+                    } else {
+                        cells.pop();
+                    }
+                }
+                "td" | "th" if opening => {
+                    if let Some(count) = cells.last_mut() {
+                        if *count > 0 {
+                            text.space = true;
+                            text.push("│ ", false);
+                        }
+                        *count += 1;
+                    }
+                }
+                "ol" | "ul" => {
+                    if opening {
+                        lists.push((element.name() == "ol").then_some(0));
+                    } else {
+                        lists.pop();
+                    }
+                }
+                "li" if opening => {
+                    text.breaks = text.breaks.max(1);
+                    if let Some(Some(index)) = lists.last_mut() {
+                        *index += 1;
+                        text.push(&format!("{index}. "), false);
+                    } else {
+                        text.push("• ", false);
+                    }
+                }
                 "p" | "blockquote" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => text.breaks = 2,
-                "div" | "section" | "article" | "li" | "tr" | "hr" | "table" | "address" => {
+                "div" | "section" | "article" | "li" | "hr" | "table" | "address" => {
                     text.breaks = text.breaks.max(1);
                 }
                 "pre" => {
@@ -131,8 +165,14 @@ mod tests {
                     <table><tr><td>Room</td><td>12</td></tr></table><pre>  A\n  B</pre>";
         assert_eq!(
             plain(html).unwrap(),
-            "أهلاً بكم & welcome.\n\nFirst\nSecond\nRoom 12\n  A\n  B"
+            "أهلاً بكم & welcome.\n\nFirst\nSecond\nRoom │ 12\n  A\n  B"
         );
+    }
+
+    #[test]
+    fn list_items_are_distinct_from_surrounding_paragraphs() {
+        let html = "<p>Steps</p><ol><li>One</li><li>Two</li></ol><ul><li>مرحبا</li></ul>";
+        assert_eq!(plain(html).unwrap(), "Steps\n\n1. One\n2. Two\n• مرحبا");
     }
 
     #[test]

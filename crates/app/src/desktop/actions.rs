@@ -37,7 +37,7 @@ impl Reader {
     }
 
     pub(super) fn auto_mark(&mut self, cx: &mut Context<Self>) {
-        if !self.auto_read || !self.can_change_read_state() {
+        if !self.auto_read || self.search.is_some() || !self.can_change_read_state() {
             return;
         }
         let Some(id) = self.selected_id() else { return };
@@ -265,7 +265,7 @@ impl Reader {
                     }
                     let name = folder_name(folder);
                     let label = match role {
-                        FolderRole::Deleted => format!("Delete to {name}"),
+                        FolderRole::Deleted => format!("Delete · {name}"),
                         FolderRole::Inbox
                             if roles.get(&self.folder().id) == Some(&FolderRole::Deleted) =>
                         {
