@@ -90,9 +90,10 @@ this mode. The independent service path still requires its own authorization.
 
 **Live retest.** On 2026-12-20, `0f992f4` reached a verified primary
 identity, folder hierarchy and Inbox page. The owner confirmed the expected
-account and Inbox. That reader's single connected status cannot establish
-which path succeeded. Do not infer standalone list or item authorization
-from this result. See the [tracker](../tracker.md#connection-check-on-2026-12-20).
+account and Inbox. The native **Folder counts** heading identified the
+bundled `StartupData` page. In that mode the adapter returns before issuing
+a standalone `FindConversation`. Authorization for independent list and item
+reads remains unverified. See the [tracker](../tracker.md#connection-check-on-2026-12-20).
 
 The adapter distinguishes startup HTTP 401, HTTP 440, a manual redirect,
 access denial and unsupported data. An untrusted local origin stops the

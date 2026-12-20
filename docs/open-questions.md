@@ -8,10 +8,9 @@ linking its test, observation or accepted ADR and updating the [tracker](tracker
 - Can the dedicated profile resume an authorized Outlook session after a
   restart and after expiry? Exercise interactive sign-in, refusal and sign-out
   on an approved test account.
-- Which read path served the [verified Inbox](tracker.md#connection-check-on-2026-12-20)?
-  Check the fixed mode message on a future launch. The
-  [bundled page](adr/0006-browser-inbox-previews.md) alone does not
-  establish independent thread access. A possible alternative is
+- Can the browser authorize independent list and thread reads? The
+  [verified Inbox](tracker.md#connection-check-on-2026-12-20) used the
+  [bundled page](adr/0006-browser-inbox-previews.md). A possible alternative is
   [delegated Microsoft Graph access](https://learn.microsoft.com/en-us/graph/auth-v2-user)
   with [Mail.Read](https://learn.microsoft.com/en-us/graph/permissions-reference#mailread).
   This requires an approved app registration, consent and review of ADR 0001.
