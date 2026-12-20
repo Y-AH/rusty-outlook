@@ -24,8 +24,26 @@ supports a status change. Keep live verification separate from local tests.
 | S01 | Synthetic persistence | Tested offline | `7f62745` and `d658ca4`. [Store tests](../crates/store/src/tests.rs) cover migrations from v1, v2 and v3, rollback, invalid checkpoints, replay, body representations and isolation. |
 | D03 | Reader navigation and recovery | Tested offline | `42c93ab` and `eff8873`. Both continuation styles, restart, responsive layouts, themes, Arabic and English, selection and scroll retention exercised under nested Xwayland. |
 | C05 | Independent read checks from the initial Inbox | Thread refused live | [GetConversationItems returned HTTP 401](contracts/outlook-web.md#independent-read-checks-on-2026-12-20). The automatic mailbox identity check passed. |
+| C06 | One identified Inbox message | Tested offline | [ADR 0008](adr/0008-one-inbox-message.md). F7 requires one folder-local item and independent GetItem authorization. |
 | D04 | Reply context and expanded text | Tested offline | [Reading pane](../crates/app/src/desktop/reading.rs) and [reader checks](operations/runbook.md#check-the-desktop-reader). |
 | D05 | Multiline Inbox previews | Tested offline | Reproduced vertically clipped subjects with synthetic CRLF text. Inspected corrected rows, wrapping subjects and selection on resize across 680–2560 px, light and dark themes and Arabic text. |
+
+## Single-message and display checks on 2026-12-20
+
+After the live thread refusal at `3602f00`, fixed clipped list text in
+`c6eadc3` and added an explicit independent item read. In synthetic GPUI
+checks the button and F7 opened just the Inbox message. Enter separately
+opened the three-message conversation. Refusal retained previews. F5
+discarded the standalone text on page replacement. Checked cancellation,
+offline restart through Archive journal 100, Arabic rendering, the simulated
+startup refusal and both compact and wide layouts. SQLite quick and
+foreign key checks passed.
+
+Formatting, diff checks, both Clippy runs, 66 default tests and 79 desktop
+tests passed. Both disposable Chromium tests passed separately. Network
+traces of the terminal and seven desktop demo runs showed no IPv4 or IPv6
+sockets or further program launches by the demo. The nested accessibility
+bus remained unavailable.
 
 ## Independent reads and offline verification on 2026-12-20
 
@@ -147,7 +165,8 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 ## Next verification
 
 1. On an [authorized launch](operations/runbook.md#check-the-experimental-connection),
-   check manual refresh and F8 separately for an independent Inbox.
+   check F7 on an eligible controlled message, manual refresh and F8
+   separately for an independent Inbox.
    Leave the refused conversation operation disabled.
    Confirm unread state, receipt suppression and tracking protection
    independently. Stop on policy refusal.

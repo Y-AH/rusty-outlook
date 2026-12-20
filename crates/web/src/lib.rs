@@ -8,8 +8,10 @@ mod profile;
 mod wire;
 
 use outlook_core::{
-    AccountId, Change, ConversationId, FolderId, FolderUpdate, ItemId, Mailbox, MailboxId, Position,
+    AccountId, Change, ConversationId, FolderId, FolderUpdate, Item, ItemId, Mailbox, MailboxId,
+    Position,
 };
+use std::collections::HashMap;
 
 /// The failed check only. Never include browser-provided values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -88,6 +90,8 @@ pub struct Inbox {
     pub address: String,
     pub mail: Mailbox,
     pub previews_only: bool,
+    /// Unambiguous folder-local references on this startup page only.
+    pub single_items: HashMap<ConversationId, ItemId>,
 }
 
 struct Startup {
@@ -95,6 +99,7 @@ struct Startup {
     folders: Vec<FolderUpdate>,
     inbox: FolderId,
     bundled: Option<Page>,
+    single_items: HashMap<ConversationId, ItemId>,
 }
 
 impl Startup {
@@ -118,6 +123,7 @@ impl Startup {
                 address,
                 mail,
                 previews_only,
+                single_items: self.single_items,
             },
         ))
     }
@@ -362,6 +368,39 @@ impl<T: Transport> Service<T> {
         Ok(messages)
     }
 
+    /// A separate, explicit read of one Inbox message. Revalidate the
+    /// association before dispatch and before publishing any text.
+    fn inbox_message(
+        &mut self,
+        id: &ConversationId,
+        item: &ItemId,
+        current: impl Fn() -> bool,
+    ) -> Result<Option<Item>> {
+        if self.guarded_inbox.is_none() {
+            return Err(Error::Protocol);
+        }
+        if self.capabilities.items == Access::Unavailable {
+            return Err(Error::ReadUnavailable);
+        }
+        let check = |startup: Startup| {
+            if startup.single_items.get(id) != Some(item) {
+                return Err(Error::Checkpoint);
+            }
+            Ok(startup.inbox)
+        };
+        let folder = check(self.checked_startup()?)?;
+        if !current() {
+            return Err(Error::Cancelled);
+        }
+        let data = self.optional(Read::Items(std::slice::from_ref(item)))?;
+        let message = wire::inbox_message(&data, id, item, &folder)?;
+        check(self.checked_startup()?)?;
+        if message.is_some() {
+            self.capabilities.items = Access::Verified;
+        }
+        Ok(message)
+    }
+
     fn retry_item(
         &mut self,
         id: &ConversationId,
@@ -403,11 +442,20 @@ impl Session {
         self.service.capabilities
     }
 
-    pub fn refresh_previews(&mut self) -> Result<Mailbox> {
+    pub fn refresh_previews(&mut self) -> Result<Inbox> {
         if self.service.guarded_inbox.is_none() {
             return Err(Error::Protocol);
         }
-        Ok(self.service.checked_startup()?.into_inbox()?.1.mail)
+        Ok(self.service.checked_startup()?.into_inbox()?.1)
+    }
+
+    pub fn inbox_message(
+        &mut self,
+        id: &ConversationId,
+        item: &ItemId,
+        current: impl Fn() -> bool,
+    ) -> Result<Option<Item>> {
+        self.service.inbox_message(id, item, current)
     }
 
     pub fn page(&mut self, folder: &FolderId, position: &Position) -> Result<Page> {

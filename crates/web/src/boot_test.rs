@@ -104,7 +104,12 @@ fn exercise_startup(headers: Value, status: u16, expected: Option<Error>) {
             if let Some(error) = expected {
                 assert_eq!(captured.err(), Some(error));
             } else {
-                assert_eq!(captured.unwrap().bundled.unwrap().rows.len(), 2);
+                let startup = captured.unwrap();
+                assert_eq!(startup.bundled.unwrap().rows.len(), 2);
+                assert_eq!(
+                    startup.single_items[&"Ab".parse().unwrap()].as_str(),
+                    "three"
+                );
             }
             break;
         } else {

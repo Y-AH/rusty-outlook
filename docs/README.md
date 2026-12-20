@@ -32,6 +32,7 @@ describes contribution and verification boundaries.
 - [ADR 0005 — Publish mailbox snapshots from a serial reader worker](adr/0005-reader-refresh.md)
 - [ADR 0006 — Browser-originated Inbox previews](adr/0006-browser-inbox-previews.md)
 - [ADR 0007 — Check each independent read under the original session](adr/0007-independent-read-checks.md)
+- [ADR 0008 — Read one Inbox message by explicit request](adr/0008-one-inbox-message.md)
 
 ## Contracts
 

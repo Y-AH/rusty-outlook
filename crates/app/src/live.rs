@@ -6,10 +6,12 @@ use crate::{
     synthetic::{Config, Failure, Provider, Scenario},
 };
 use outlook_core::{
-    Change, ConversationId, FolderId, FolderUpdate, ItemId, Mailbox, Page, PageOutcome, Position,
+    Change, ConversationId, FolderId, FolderUpdate, Item, ItemId, Mailbox, Page, PageOutcome,
+    Position,
 };
 use outlook_web::{Access, Capabilities, Error, Session, StartupCheck, State};
 use std::{
+    collections::HashMap,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -24,24 +26,47 @@ pub enum Action {
     OpenInbox,
     More,
     Thread(ConversationId),
+    Message(ConversationId, ItemId),
     Retry(ConversationId, ItemId),
     Refresh(Option<ConversationId>),
 }
 
 /// The displayed page and the operation results are independent. A new
 /// Inbox view is committed only with the corresponding replacement rows.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct Mode {
     pub startup_page: bool,
     pub access: Capabilities,
+    // These references and bodies belong only to this startup page.
+    pub messages: Arc<HashMap<ConversationId, InboxMessage>>,
+}
+
+#[derive(Clone)]
+pub enum InboxMessage {
+    Available(ItemId),
+    Open(Arc<Item>),
+    NoText,
 }
 
 impl Mode {
+    fn replace_messages(&mut self, ids: HashMap<ConversationId, ItemId>) {
+        self.messages = Arc::new(
+            ids.into_iter()
+                .map(|(id, item)| (id, InboxMessage::Available(item)))
+                .collect(),
+        );
+    }
+
     pub fn permits(&self, action: &Action) -> bool {
         match action {
             Action::OpenInbox => self.startup_page && self.access.lists != Access::Unavailable,
             Action::More => !self.startup_page && self.access.lists == Access::Verified,
             Action::Thread(_) => self.access.threads != Access::Unavailable,
+            Action::Message(id, item) => {
+                self.startup_page
+                    && self.access.items != Access::Unavailable
+                    && matches!(self.messages.get(id), Some(InboxMessage::Available(key)) if key == item)
+            }
             Action::Retry(..) => self.access.items != Access::Unavailable,
             Action::Refresh(_) => true,
         }
@@ -238,6 +263,7 @@ impl Source {
         if let Self::Synthetic(provider) = self {
             let check = match request.action {
                 Action::Thread(_) => Some(&mut mode.access.threads),
+                Action::Message(..) => Some(&mut mode.access.items),
                 Action::OpenInbox => Some(&mut mode.access.lists),
                 _ => None,
             };
@@ -260,6 +286,7 @@ impl Source {
                 let page = self.page(&request.folder, &Position::Offset(0))?;
                 outcome = mail.replace_page(page.rows, page.next);
                 mode.startup_page = false;
+                mode.messages = Arc::default();
                 status = "Independent Inbox read";
             }
             Action::More => {
@@ -285,7 +312,9 @@ impl Source {
             }
             Action::Refresh(selected) if mode.startup_page => {
                 if let Self::Browser(session) = self {
-                    let mut refreshed = session.refresh_previews()?;
+                    let inbox = session.refresh_previews()?;
+                    mode.replace_messages(inbox.single_items);
+                    let mut refreshed = inbox.mail;
                     if let Some(id) = selected
                         && let Some(previous) = mail.thread(id)
                         && refreshed
@@ -295,6 +324,8 @@ impl Source {
                         *refreshed.thread_mut(id.clone()) = previous.clone();
                     }
                     *mail = refreshed;
+                } else {
+                    mode.replace_messages(demo::startup_items());
                 }
                 if let Some(id) = selected
                     && current()
@@ -346,7 +377,38 @@ impl Source {
                     self.thread(mail, id, None, current)?;
                 }
             }
-            Action::Thread(id) => self.thread(mail, id, None, current)?,
+            Action::Message(id, key) => {
+                if mail.thread(id).is_some()
+                    || !mail
+                        .active_folder()
+                        .is_some_and(|f| f.index_of(id).is_some())
+                {
+                    return Err(Error::Checkpoint);
+                }
+                let message = match self {
+                    Self::Browser(session) => session.inbox_message(id, key, current)?,
+                    Self::Synthetic(provider) => demo::mailbox(provider.config.second)
+                        .thread(id)
+                        .and_then(|t| {
+                            t.items().iter().find(|item| {
+                                item.id == *key && item.folder.as_ref() == Some(&request.folder)
+                            })
+                        })
+                        .cloned(),
+                };
+                let (result, status) = match message {
+                    Some(item) => (InboxMessage::Open(Arc::new(item)), "Inbox message only"),
+                    None => (InboxMessage::NoText, "No complete message text"),
+                };
+                Arc::make_mut(&mut mode.messages).insert(id.clone(), result);
+                return Ok(status);
+            }
+            Action::Thread(id) => {
+                self.thread(mail, id, None, current)?;
+                if mode.startup_page {
+                    Arc::make_mut(&mut mode.messages).remove(id);
+                }
+            }
             Action::Retry(id, item) => self.thread(mail, id, Some(item), current)?,
         }
         if mode.startup_page {
@@ -431,23 +493,30 @@ fn run(
             }
         };
         let name = if config.second { "Noura" } else { "Alex" };
-        let mode = if config.persistent { "SQLite" } else { "Demo" };
+        let label = if config.persistent { "SQLite" } else { "Demo" };
+        let mut mode = Mode {
+            startup_page,
+            access,
+            ..Default::default()
+        };
+        if startup_page {
+            mode.replace_messages(demo::startup_items());
+        }
         (
             Source::Synthetic(provider),
             mail,
-            format!("{mode} · {name}"),
+            format!("{label} · {name}"),
             status,
-            Mode {
-                startup_page,
-                access,
-            },
+            mode,
         )
     } else {
         let (session, mut inbox) = Session::connect(cancel.stop.clone())?;
-        let mode = Mode {
+        let mut mode = Mode {
             startup_page: inbox.previews_only,
             access: session.capabilities(),
+            ..Default::default()
         };
+        mode.replace_messages(inbox.single_items);
         inbox.mail.synced_at = Some(SystemTime::now());
         (
             Source::Browser(Box::new(session)),
@@ -471,7 +540,7 @@ fn run(
     } else {
         status
     };
-    if snapshot(0, &mail, status, mode).is_err() {
+    if snapshot(0, &mail, status, mode.clone()).is_err() {
         return Ok(());
     }
     if config.is_none() && !cancel.stop.load(Ordering::Acquire) {
@@ -516,7 +585,7 @@ fn run(
                 break;
             }
             let mut candidate = mail.clone();
-            let mut staged = mode;
+            let mut staged = mode.clone();
             let result = match scenario {
                 Some(Scenario::Network | Scenario::Offline) => Err(Error::Offline),
                 _ => source.apply(&mut candidate, &mut staged, &request, cancel),
@@ -530,7 +599,7 @@ fn run(
                     mode.access = staged.access;
                     let status = match request.action {
                         Action::OpenInbox => "Independent Inbox unavailable",
-                        Action::Retry(..) => "Item bodies unavailable",
+                        Action::Message(..) | Action::Retry(..) => "Item bodies unavailable",
                         _ => "Conversation read unavailable",
                     };
                     if config.is_none() {
@@ -582,13 +651,19 @@ fn run(
             mail = candidate;
             if config.is_none() {
                 report_changes(mode.access, staged.access);
-                if !confirmed_text && mail.threads().any(|(_, t)| !t.cached_bodies().is_empty()) {
+                if !confirmed_text
+                    && (mail.threads().any(|(_, t)| !t.cached_bodies().is_empty())
+                        || staged
+                            .messages
+                            .values()
+                            .any(|m| matches!(m, InboxMessage::Open(_))))
+                {
                     report("Plain text body received");
                     confirmed_text = true;
                 }
             }
             mode = staged;
-            if snapshot(id, &mail, status, mode).is_err() {
+            if snapshot(id, &mail, status, mode.clone()).is_err() {
                 return Ok(());
             }
             if config.is_none()
@@ -948,6 +1023,72 @@ mod tests {
             assert_eq!(model.state, Some(State::Failed(reason)));
             assert!(model.mail.is_none());
         }
+    }
+
+    #[test]
+    fn explicit_inbox_item_does_not_create_a_thread_or_survive_page_replacement() {
+        let (worker, updates, mut model) = start("guarded");
+        let id: ConversationId = "lunch".parse().unwrap();
+        let action = Action::Message(id.clone(), "l1".parse().unwrap());
+        assert!(
+            !model
+                .mode
+                .permits(&Action::Message(id.clone(), "l3".parse().unwrap()))
+        );
+        let send = |model: &mut Model, action| {
+            assert!(model.mode.permits(&action));
+            model.serial = worker.request("inbox".parse().unwrap(), action);
+            model.apply(0, updates.recv_blocking().unwrap());
+        };
+        send(&mut model, action.clone());
+        let InboxMessage::Open(item) = &model.mode.messages[&id] else {
+            panic!()
+        };
+        assert_eq!(item.id.as_str(), "l1");
+        assert_eq!(model.mode.access.items, Access::Verified);
+        assert_eq!(model.mode.access.threads, Access::Untested);
+        assert!(!model.mode.permits(&action));
+        let mail = model.mail.as_ref().unwrap();
+        assert!(mail.thread(&id).is_none());
+        assert_eq!(mail.active_folder().unwrap().unread, Some(3));
+        send(&mut model, Action::Refresh(Some(id.clone())));
+        assert!(model.mode.permits(&action));
+        assert!(model.mail.as_ref().unwrap().thread(&id).is_none());
+        send(&mut model, action.clone());
+        send(&mut model, Action::OpenInbox);
+        assert!(model.mode.messages.is_empty());
+        assert!(!model.mode.permits(&action));
+    }
+
+    #[test]
+    fn refused_item_keeps_the_preview_and_cannot_repeat_after_refresh() {
+        let (worker, updates, mut model) = start("previews");
+        let id: ConversationId = "lunch".parse().unwrap();
+        let action = Action::Message(id.clone(), "l1".parse().unwrap());
+        let before = model
+            .mail
+            .as_ref()
+            .unwrap()
+            .active_folder()
+            .unwrap()
+            .rows()
+            .to_vec();
+        for request in [
+            Action::Thread(id.clone()),
+            action.clone(),
+            Action::Refresh(Some(id)),
+        ] {
+            assert!(model.mode.permits(&request));
+            model.serial = worker.request("inbox".parse().unwrap(), request);
+            model.apply(0, updates.recv_blocking().unwrap());
+            let mail = model.mail.as_ref().unwrap();
+            assert_eq!(mail.active_folder().unwrap().rows(), before);
+            assert!(mail.threads().next().is_none());
+        }
+        assert_eq!(model.mode.access.items, Access::Unavailable);
+        assert!(!model.mode.permits(&action));
+        model.reset(State::SignedOut);
+        assert!(model.mode.messages.is_empty());
     }
 
     #[test]

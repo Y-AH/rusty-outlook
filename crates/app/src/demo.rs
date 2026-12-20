@@ -145,6 +145,13 @@ pub fn startup(full: &Mailbox, limit: usize) -> Mailbox {
     mail
 }
 
+#[cfg(feature = "desktop")]
+pub fn startup_items()
+-> std::collections::HashMap<outlook_core::ConversationId, outlook_core::ItemId> {
+    // Two other messages in this conversation belong to Studio.
+    [(LUNCH.parse().unwrap(), "l1".parse().unwrap())].into()
+}
+
 fn load_pages(mail: &mut Mailbox) {
     mail.select_folder(&"inbox".parse().unwrap());
     let design = row(
@@ -324,7 +331,7 @@ fn load_threads(mail: &mut Mailbox) {
             "l1",
             "inbox",
             "Sam Rivera",
-            "The terrace is open again. Shall we meet there?",
+            "The terrace is open again. Shall we meet there?\n\nI can bring the sketches from the studio.",
         )),
     ]);
     mail.thread_mut(PROOF.parse().unwrap()).merge([

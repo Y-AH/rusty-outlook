@@ -4,6 +4,7 @@ use outlook_core::{
     Position, UnreadCounts,
 };
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 
 use super::{Error, Identity, Messages, Page, Result, Startup};
 
@@ -223,7 +224,7 @@ pub(super) fn identity(data: &Value) -> Result<Identity> {
 pub(super) fn startup(data: &Value) -> Result<Startup> {
     let identity = identity(data)?;
     let root = &single(&data["findFolders"])?["RootFolder"];
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut inbox = None;
     let mut folders = Vec::new();
     for f in array(&root["Folders"])? {
@@ -262,12 +263,48 @@ pub(super) fn startup(data: &Value) -> Result<Startup> {
     Ok(Startup {
         identity,
         folders,
+        single_items: single_items(&data["findConversation"]["Body"]["Conversations"]),
         bundled: data
             .get("findConversation")
             .map(|v| page(v, &inbox))
             .transpose()?,
         inbox,
     })
+}
+
+// An optional hint must never break the working preview path. Ignore
+// GlobalItemIds, ambiguous rows and keys shared by multiple rows.
+fn single_items(rows: &Value) -> HashMap<ConversationId, ItemId> {
+    let mut result = HashMap::new();
+    let mut conversations = HashSet::new();
+    let mut items = HashSet::new();
+    for row in rows.as_array().into_iter().flatten() {
+        let Ok(conversation) = id::<ConversationId>(&row["ConversationId"]) else {
+            continue;
+        };
+        let local = array(&row["ItemIds"]).unwrap_or_default();
+        for item in local {
+            if let Ok(key) = required(&item["Id"])
+                && !items.insert(key)
+            {
+                return HashMap::new();
+            }
+        }
+        if !conversations.insert(conversation.clone()) {
+            result.remove(&conversation);
+            continue;
+        }
+        let [one] = local else {
+            continue;
+        };
+        if protected(row) || protected(one) {
+            continue;
+        }
+        if let Ok(item) = id::<ItemId>(one) {
+            result.insert(conversation, item);
+        }
+    }
+    result
 }
 
 pub(super) fn counts(data: &Value, parent: &FolderId) -> Result<Vec<FolderUpdate>> {
@@ -448,13 +485,24 @@ pub(super) fn thread(
     Ok(messages)
 }
 
+fn protected(value: &Value) -> bool {
+    [
+        "IsRightsManaged",
+        "IsEncrypted",
+        "IsRestricted",
+        "RightsManagementLicenseData",
+    ]
+    .iter()
+    .any(|key| !value[key].is_null() && value[key] != false)
+}
+
 fn append_item(messages: &mut Messages, item: &Value, requested: &ConversationId) -> Result<()> {
     if !item["ConversationId"].is_null()
         && id::<ConversationId>(&item["ConversationId"])? != *requested
     {
         return Err(Error::Identity);
     }
-    if required(&item["__type"])? != "Message:#Exchange" || item["IsRightsManaged"] == true {
+    if required(&item["__type"])? != "Message:#Exchange" || protected(item) {
         messages.unsupported += 1;
         if !item["ItemId"].is_null() {
             messages.withheld.push(id(&item["ItemId"])?);
@@ -522,6 +570,41 @@ pub(super) fn batch(
     }
     messages.failed.extend(missing);
     Ok(())
+}
+
+pub(super) fn inbox_message(
+    data: &Value,
+    conversation: &ConversationId,
+    requested: &ItemId,
+    folder: &FolderId,
+) -> Result<Option<outlook_core::Item>> {
+    let [result] = array(&data["Body"]["ResponseMessages"]["Items"])? else {
+        return Err(Error::Protocol);
+    };
+    let mut messages = Messages::default();
+    batch(
+        data,
+        conversation,
+        std::slice::from_ref(requested),
+        &mut messages,
+    )?;
+    if !messages.failed.is_empty() || !messages.withheld.is_empty() || messages.truncated {
+        return Ok(None);
+    }
+    let [item] = array(&result["Items"])? else {
+        return Err(Error::Protocol);
+    };
+    if item["ConversationId"].is_null() || item["ParentFolderId"].is_null() {
+        return Ok(None);
+    }
+    if id::<ConversationId>(&item["ConversationId"])? != *conversation
+        || id::<FolderId>(&item["ParentFolderId"])? != *folder
+    {
+        return Err(Error::Identity);
+    }
+    let mut message = outlook_core::Thread::default();
+    message.apply_items(messages);
+    Ok(message.items().first().cloned())
 }
 
 pub(super) fn has_text(item: &ItemUpdate) -> bool {

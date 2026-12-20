@@ -34,6 +34,11 @@ Read    Lunch plans
    in the list, with intact subjects and paragraph breaks in the pane.
    Press **End** and shrink the window. The selected row stays visible and
    the train subject wraps in the pane. Maximize and check the wider Inbox.
+7. In `--demo guarded`, select **Lunch plans** and press **F7**. Expect
+   one Inbox message with the extra sentence about sketches. Press **F5**
+   to return to the refreshed preview. **Enter** opens all three messages.
+   Repeat with `--demo previews`. Each refused read should disappear and
+   stay unavailable after refresh. Counts should remain unchanged.
 
 For a Linux network check, run the following immediately after the desktop
 build above, then repeat the steps. The command traces the executable, so
@@ -110,11 +115,15 @@ account owner handles interactive sign-in. Stop on a policy refusal.
    identity check. Stop on a new login requirement or unexpected account.
    For a preview-only check, stop here. Closing the reader retains the
    managed profile. Perform restart or sign-out only when separately intended.
-4. For the independent read check, select the controlled unread conversation.
-   In the startup list press **Enter** once. A verified conversation can
-   still lack body text. Check **Conversation read verified** separately
-   from **Item body read verified**. The latter requires a missing body
-   and a successful GetItem. If a read is unavailable, leave it disabled.
+4. Each independent check needs a controlled test message. If **Open one
+   Inbox message** appears on its preview, **F7** requests only that item.
+   A successful read shows **Inbox message only**. Check for **Item body
+   read verified** and **Plain text body received**. The absence of the
+   button can mean there was no unambiguous local item ID.
+   **Enter** is a separate conversation request. Leave the previously
+   refused operation alone until an authorized path is available.
+   **Conversation read verified** can still mean a thread without text.
+   An item body can also arrive via GetItem for missing thread text.
    **F8** independently tries the first All Inbox page. Only after
    **Independent Inbox read**, check **Load more**, switch folders during
    a request and press **F5** for hierarchy and count refresh. Selecting an

@@ -34,6 +34,9 @@ zero. Both use the existing isolated [typed reads](0004-chromium-read-session.md
 Neither runs at preview startup. Never run the web reading pane, invoke a
 private client authorization helper or change a browser-originated request.
 
+[ADR 0008](0008-one-inbox-message.md) adds a separate explicit GetItem
+check for an unambiguous Inbox message under these same restrictions.
+
 Record untested, verified or unavailable separately for lists, counts,
 threads and missing items for this session only. Validate every result and
 recheck the original primary identity before publication. A session that

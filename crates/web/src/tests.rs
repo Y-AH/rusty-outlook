@@ -515,6 +515,7 @@ fn only_the_bounded_browser_startup_read_is_admitted() {
 pub(super) fn bundled() -> Value {
     let mut data = startup();
     data["findConversation"] = page();
+    data["findConversation"]["Body"]["Conversations"][0]["ItemIds"] = json!([{"Id":"three"}]);
     data
 }
 
@@ -524,6 +525,7 @@ fn startup_page_is_bound_to_one_identity_and_folder_without_more_requests() {
         Service::connect(Fake(vec![("StartupData", bundled())].into_iter())).unwrap();
     assert!(inbox.previews_only);
     assert_eq!(inbox.mail.active_folder().unwrap().rows().len(), 2);
+    assert_eq!(inbox.single_items[&"Ab".parse().unwrap()].as_str(), "three");
     assert!(inbox.mail.next_page().is_none());
     let mut different = bundled();
     different["owaUserConfig"]["SessionSettings"]["MailboxGuid"] =
@@ -742,6 +744,158 @@ fn guarded(steps: Vec<(&'static str, Result<Value>)>) -> Service<Guarded> {
     assert!(inbox.mail.next_page().is_none());
     assert_eq!(service.capabilities, Capabilities::default());
     service
+}
+
+#[test]
+fn ambiguous_or_protected_startup_references_leave_previews_intact() {
+    for case in [
+        "empty",
+        "multiple",
+        "malformed",
+        "duplicate",
+        "ambiguous",
+        "repeated row",
+        "protected",
+        "global",
+    ] {
+        let mut data = bundled();
+        let rows = &mut data["findConversation"]["Body"]["Conversations"];
+        match case {
+            "empty" => rows[0]["ItemIds"] = json!([]),
+            "multiple" => rows[0]["ItemIds"] = json!([{"Id":"three"},{"Id":"other"}]),
+            "malformed" => rows[0]["ItemIds"] = json!([{"Id":" "}]),
+            "duplicate" => rows[1]["ItemIds"] = json!([{"Id":"three"}]),
+            "ambiguous" => rows[1]["ItemIds"] = json!([{"Id":"other"},{"Id":"three"}]),
+            "repeated row" => rows[1]["ConversationId"] = json!({"Id":"Ab"}),
+            "protected" => rows[0]["IsRightsManaged"] = json!(true),
+            _ => rows[0]["GlobalItemIds"] = rows[0]["ItemIds"].take(),
+        }
+        let startup = wire::startup(&data).unwrap();
+        assert!(startup.single_items.is_empty());
+        assert_eq!(startup.bundled.unwrap().rows.len(), 2);
+    }
+}
+
+fn inbox_body() -> Value {
+    let mut data = items();
+    let item = &mut data["Body"]["ResponseMessages"]["Items"][0]["Items"][0];
+    item["ParentFolderId"] = json!({"Id":"In"});
+    item["NormalizedBody"] = json!({"BodyType":"Text","Value":"Synthetic message"});
+    data
+}
+
+#[test]
+fn one_inbox_item_is_authorized_independently_and_never_retries_a_thread() {
+    let mut service = guarded(vec![
+        ("GetConversationItems", Err(Error::Http(401))),
+        ("recheck", Ok(bundled())),
+        ("recheck", Ok(bundled())),
+        ("GetItem", Ok(inbox_body())),
+        ("recheck", Ok(bundled())),
+        ("recheck", Ok(bundled())),
+        ("GetItem", Err(Error::Http(401))),
+    ]);
+    let id = "Ab".parse().unwrap();
+    let item = "three".parse().unwrap();
+    assert!(matches!(
+        service.thread(&id, &Thread::default(), || true),
+        Err(Error::ReadUnavailable)
+    ));
+    let message = service.inbox_message(&id, &item, || true).unwrap().unwrap();
+    assert_eq!(
+        message.reading_text(),
+        ReadingText::Normalized("Synthetic message")
+    );
+    assert_eq!(service.capabilities.items, Access::Verified);
+    assert_eq!(service.capabilities.threads, Access::Unavailable);
+    assert_eq!(service.capabilities.lists, Access::Untested);
+    assert_eq!(
+        service.inbox_message(&id, &item, || true),
+        Err(Error::Expired)
+    );
+}
+
+#[test]
+fn standalone_item_refusal_is_sticky_and_does_not_grant_thread_access() {
+    let mut service = guarded(vec![
+        ("recheck", Ok(bundled())),
+        ("GetItem", Err(Error::Http(401))),
+        ("recheck", Ok(bundled())),
+    ]);
+    for _ in 0..2 {
+        assert_eq!(
+            service.inbox_message(&"Ab".parse().unwrap(), &"three".parse().unwrap(), || true),
+            Err(Error::ReadUnavailable)
+        );
+    }
+    assert_eq!(service.capabilities.items, Access::Unavailable);
+    assert_eq!(service.capabilities.threads, Access::Untested);
+    assert_eq!(service.transport.0.len(), 0);
+}
+
+#[test]
+fn standalone_item_requires_a_current_binding_and_stable_identity() {
+    let id = "Ab".parse().unwrap();
+    let item = "three".parse().unwrap();
+    let mut changed = bundled();
+    changed["findConversation"]["Body"]["Conversations"][0]["ItemIds"] = json!([{"Id":"new"}]);
+    let mut service = guarded(vec![
+        ("recheck", Ok(bundled())),
+        ("recheck", Ok(changed.clone())),
+    ]);
+    assert_eq!(
+        service.inbox_message(&id, &item, || false),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(
+        service.inbox_message(&id, &item, || true),
+        Err(Error::Checkpoint)
+    );
+    let mut other = bundled();
+    other["owaUserConfig"]["SessionSettings"]["MailboxGuid"] =
+        json!("dddddddd-dddd-dddd-dddd-dddddddddddd");
+    for (last, error) in [(changed, Error::Checkpoint), (other, Error::Identity)] {
+        let mut service = guarded(vec![
+            ("recheck", Ok(bundled())),
+            ("GetItem", Ok(inbox_body())),
+            ("recheck", Ok(last)),
+        ]);
+        assert_eq!(service.inbox_message(&id, &item, || true), Err(error));
+        assert_eq!(service.capabilities.items, Access::Untested);
+    }
+}
+
+#[test]
+fn standalone_item_requires_matching_ids_and_complete_unprotected_text() {
+    let read = |data: &Value| {
+        wire::inbox_message(
+            data,
+            &"Ab".parse().unwrap(),
+            &"three".parse().unwrap(),
+            &"In".parse().unwrap(),
+        )
+    };
+    for key in ["ItemId", "ConversationId", "ParentFolderId"] {
+        let mut data = inbox_body();
+        data["Body"]["ResponseMessages"]["Items"][0]["Items"][0][key]["Id"] = json!("other");
+        assert_eq!(read(&data), Err(Error::Identity));
+    }
+    for (key, value) in [
+        ("IsRightsManaged", json!(true)),
+        ("IsEncrypted", json!(true)),
+        ("RightsManagementLicenseData", json!({})),
+        ("__type", json!("MeetingRequest:#Exchange")),
+        (
+            "NormalizedBody",
+            json!({"BodyType":"Text","Value":"partial","IsTruncated":true}),
+        ),
+        ("NormalizedBody", json!({"BodyType":"HTML","Value":"<img>"})),
+        ("ParentFolderId", Value::Null),
+    ] {
+        let mut data = inbox_body();
+        data["Body"]["ResponseMessages"]["Items"][0]["Items"][0][key] = value;
+        assert_eq!(read(&data), Ok(None));
+    }
 }
 
 #[test]

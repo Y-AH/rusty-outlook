@@ -139,6 +139,16 @@ previews. The automatic identity check also passed. The response does
 not identify the missing authorization or establish any GetItem or
 FindConversation result. Do not repeat the refused request.
 
+**Standalone GetItem.** [ADR 0008](../adr/0008-one-inbox-message.md)
+uses the existing ItemNormalizedBody request for one folder-local ID.
+The adapter accepts a single `ItemIds` object with a nonblank `Id` on
+an unambiguous startup row. It ignores global IDs and skips rows flagged
+as protected. A changed mapping invalidates the result. The reply must
+also identify the item, conversation and parent Inbox. The synthetic
+[adapter tests](../../crates/web/src/tests.rs) cover mismatched identities,
+missing or truncated text, protection, refusal and expiry. Live presence
+of these fields and authorization for this operation remain open.
+
 ## Reading the evidence
 
 **Observed** means a complete request or response was present in a capture.

@@ -10,7 +10,7 @@ use gpui::{
 use outlook_core::{Conversation, ConversationId, Folder, FolderId, Item, Mailbox, ReadingText};
 
 use crate::{
-    live::{self, Action, Model, Worker},
+    live::{self, Action, InboxMessage, Model, Worker},
     synthetic::{Config, Scenario},
 };
 use outlook_web::{Access, State};
@@ -366,7 +366,7 @@ impl Reader {
             self.body_scroll = ScrollHandle::new();
             if matches!(
                 self.model.pending,
-                Some(Action::Thread(_) | Action::Retry(..))
+                Some(Action::Thread(_) | Action::Message(..) | Action::Retry(..))
             ) {
                 self.cancel(cx);
             }
@@ -388,6 +388,16 @@ impl Reader {
             } else if thread.is_none_or(|t| t.truncated) {
                 self.request(Action::Thread(id), cx);
             }
+        }
+    }
+
+    fn open_message(&mut self, cx: &mut Context<Self>) {
+        if self.model.pending.is_none()
+            && let Some(id) = self.selected_id()
+            && self.mail().thread(&id).is_none()
+            && let Some(InboxMessage::Available(item)) = self.model.mode.messages.get(&id)
+        {
+            self.request(Action::Message(id, item.clone()), cx);
         }
     }
 
@@ -420,6 +430,7 @@ impl Reader {
             }
             "f5" => self.refresh(cx),
             "f6" => self.switch_demo(cx),
+            "f7" => self.open_message(cx),
             "f8" => self.request(Action::OpenInbox, cx),
             "escape" if self.drawer => {
                 self.drawer = false;

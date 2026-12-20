@@ -64,6 +64,11 @@ the primary mailbox and signed-in address together after a successful first
 page and identity check. Start with no selected live conversation. On the
 guarded initial Inbox, clicking a row or navigating by keyboard displays
 only its local preview. Enter on a selected row requests one conversation.
+On an eligible preview, [F7](../adr/0008-one-inbox-message.md) requests
+one Inbox message. Prefer its normalized plain text when available.
+Show the result as a single message with no thread checkpoint, inferred
+parents or other replies. The startup snapshot owns these references and
+bodies in memory. A successful refresh replaces them with fresh references.
 F8 replaces the initial page only after an independent Inbox read from
 offset zero and an identity recheck. Each operation has [separate evidence](../adr/0007-independent-read-checks.md).
 In the independent list, selection can request a thread. Coalesce repeated selections,
