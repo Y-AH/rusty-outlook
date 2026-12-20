@@ -28,6 +28,30 @@ forwarded a second launch. Physical focus remains compositor-dependent.
 No live writes or sends were performed. A trace of the isolated desktop
 demo at that revision showed no IPv4 or IPv6 socket or browser launch.
 
+## Mail workflow checks on 2026-12-20
+
+Live testing paused. One approved self-addressed submission through the
+service adapter produced one Sent Items copy and one received message.
+No sensitivity label was supplied by the adapter. The effective label was
+not checked. Native submission is now blocked under ADR 0015. A reply
+remains unsent after unexpected attachment entries. No second submission.
+
+- Verified server draft creation by inspecting Drafts after ambiguous
+  readback. Updated and reopened the same draft. Verified upload,
+  removal and reattachment of a small synthetic file. The JSON download
+  request returned HTTP 400. The replacement GET needs live verification.
+- Verified individual and conversation read and unread on the disposable
+  message, including folder-count direction. Bulk, auto-read, moves,
+  restore, discard, partial failures and reply delivery remain unverified.
+- Normal baseline launch reached live mail after interactive sign-in.
+  The managed profile survived clean exit. Both headless and minimized
+  regular Chromium reached login after restart. Rusty Teams can extend
+  a session cookie, which Outlook deliberately avoids. No cause established.
+- The final checks used offline fixtures. Inspected light and narrow dark
+  layouts and reply editing in an isolated display. A demo trace showed
+  no Internet sockets or child launches. The service checks above used a
+  temporary verification program outside the checkout, separate from GPUI.
+
 ## Current work
 
 | ID | Work | Status | Evidence or next check |
@@ -194,8 +218,8 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 | 3. Native reader | Live Inbox displayed | Physical GNOME scaling, accessibility and full thread display remain to be checked. |
 | 4. Reading and attachments | In progress | Text extraction, lists, tables, local search and HTTPS link recognition tested offline. Verify link opening, inline resources and downloads. |
 | Initial live reading | Complete | Continue daily-use work under ADR 0011. |
-| 5. Mailbox actions | Tested offline | Item, folder-scoped thread and bulk read status, partial result handling, receipt suppression, conversation move to Archive, Deleted Items, Inbox or another folder, stale target rejection and no replay. Verify with disposable mail. |
-| 6. Compose | Versioned drafts tested offline | [Session draft](contracts/mailbox.md#compose-a-session-draft), explicit recipient fields, reply history, plain-text lists and local suggestions. Checked keyboard entry, resume, reply, close prompt and narrow layout in isolated GPUI. The service tests cover version conflicts, recipient validation, one submission and read-only reconciliation. Live acceptance pending. |
+| 5. Mailbox actions | Read state verified live | Item, folder-scoped thread and bulk read status, partial result handling, receipt suppression, conversation move to Archive, Deleted Items, Inbox or another folder, stale target rejection and no replay. Remaining live checks are paused. |
+| 6. Compose | Drafts verified live, submission blocked | [Session draft](contracts/mailbox.md#compose-a-session-draft), explicit recipient fields, reply history, plain-text lists and local suggestions. Checked keyboard entry, resume, reply, close prompt and narrow layout in isolated GPUI. The service tests cover version conflicts, recipient validation, one submission and read-only reconciliation. See the mail workflow checks above. |
 | 7. Calendar | Planned | Verify range reads, recurring events and authorized responses separately. |
 | 8. Desktop and packaging | Per-user installer | Measure a clean install, restart, resource use and notifications. |
 

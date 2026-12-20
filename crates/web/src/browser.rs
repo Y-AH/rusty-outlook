@@ -801,6 +801,24 @@ mod tests {
                 browser.read(Read::Thread(&"Ab".parse().unwrap(), None)),
                 Err(Error::Http(401))
             );
+            // The transport uses a fixed, same-origin path even when an
+            // attachment identifier contains reserved URL characters.
+            browser.call("Runtime.evaluate",json!({
+                "expression":r#"globalThis.fetch = async (path, options) => {
+                    if (path !== '/owa/service.svc/s/GetFileAttachment?id=A%2B%26B&isDownload=true'
+                        || options.method !== 'GET' || options.redirect !== 'manual'
+                        || options.mode !== 'same-origin' || options.body !== undefined) throw Error();
+                    return new Response(new Uint8Array([0,255,1]), {
+                        headers: {'Content-Disposition':'attachment'}
+                    });
+                }"#,
+                "contextId":browser.context
+            })).unwrap();
+            let file_id = "A+&B".parse().unwrap();
+            let file = browser
+                .compose(wire::compose::Operation::Download(&file_id))
+                .unwrap();
+            assert_eq!(file["Content"], "AP8B");
             use crate::tests::{page, startup, thread};
             let mut settings = startup();
             settings["owaUserConfig"]["unrelated"] = json!("omit");

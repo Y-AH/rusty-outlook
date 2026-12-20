@@ -2,6 +2,8 @@
 //! Wire values, service paths and browser control stay private to this crate.
 
 mod actions;
+mod attachments;
+pub use attachments::{Transfer, TransferResult, safe_name};
 mod compose;
 pub use actions::{FolderRole, MoveConversation, ReadScope, SetRead};
 pub use compose::{DraftCommand, DraftResult, SavedDraft, Version};

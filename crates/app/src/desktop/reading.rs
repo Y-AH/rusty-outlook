@@ -110,15 +110,14 @@ impl Reader {
                         )
                     }),
             )
-            .children(item.details.attachments.iter().flatten().map(|a| {
-                let size = a
-                    .size
-                    .map(|n| format!(" · {} KB", n.div_ceil(1024)))
-                    .unwrap_or_default();
-                let kind = if a.inline { "Inline" } else { "Attachment" };
-                self.detail(format!("{kind}  {}{size}", single_line(&a.name)))
-                    .truncate()
-            }))
+            .children(
+                item.details
+                    .attachments
+                    .iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(i, a)| self.attachment(item, a, index * 101 + i, cx)),
+            )
             .when(thread.is_some() && item.details.is_read.is_some(), |d| {
                 d.child(self.message_action(index, item, cx))
             })

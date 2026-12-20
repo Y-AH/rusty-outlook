@@ -31,6 +31,11 @@ linking its test, observation or accepted ADR and updating the [tracker](tracker
 
 ## Server behavior
 
+- What sensitivity label, inheritance, justification and protection rules
+  apply to the verified mailbox? Native delivery needs a supported policy
+  source, label selection, enforcement and effective label verification.
+  See [ADR 0015](adr/0015-mailbox-composition.md).
+
 - How do list cursors and thread checkpoints expire? Verify recovery without
   losing rows or advancing a failed checkpoint.
 - Which search and notification branches are actually used for the target

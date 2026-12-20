@@ -45,6 +45,8 @@ impl std::fmt::Display for Recipient {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attachment {
+    pub id: Option<crate::AttachmentId>,
+    pub content_type: Option<String>,
     pub name: String,
     pub size: Option<u64>,
     pub inline: bool,

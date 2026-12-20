@@ -27,6 +27,19 @@ Internet message ID in the same conversation. Never infer success from
 subject, recipients, time or disappearance alone. A later status check
 can only read. No write enters the retry loop.
 
+### Sensitivity labels and files
+
+A service submission can succeed without displaying the mandatory label
+prompt normally seen in Outlook. An accepted request does not establish
+which label or protection was applied. Until the native app can determine
+and enforce the effective policy, block Send at the public session boundary
+and direct users to label and send their saved drafts in Outlook. Do not
+substitute ordinary message sensitivity for a published label.
+
+Scope attachment operations to a verified item. A smart response can
+inherit server attachments. Offer explicit removal. Keep attachment
+contents out of the store. Never follow message-supplied URLs.
+
 ## Consequences
 
 A concurrent edit requires reopening. An uncertain creation may need

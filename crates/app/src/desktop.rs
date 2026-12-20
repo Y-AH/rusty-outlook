@@ -1,5 +1,6 @@
 mod actions;
 mod compose;
+mod files;
 mod instance;
 mod links;
 mod panes;
@@ -137,6 +138,7 @@ pub fn run(config: Option<Config>) -> ExitCode {
                         LIGHT
                     },
                     composer: None,
+                    choosing_destination: false,
                     review_link: None,
                     auto_page: true,
                     auto_read: false,
@@ -206,6 +208,7 @@ struct Position {
 struct Reader {
     review_link: Option<url::Url>,
     composer: Option<Box<compose::Composer>>,
+    choosing_destination: bool,
     auto_page: bool,
     auto_read: bool,
     auto_read_request: Option<u64>,
@@ -293,6 +296,7 @@ impl Reader {
         self.expanded = false;
         self.review_link = None;
         self.composer = None;
+        self.choosing_destination = false;
         self.auto_read = false;
         self.auto_read_request = None;
         self.move_menu = None;
@@ -316,6 +320,10 @@ impl Reader {
                 if this
                     .update(cx, |reader, cx| {
                         if reader.model.generation != generation {
+                            return;
+                        }
+                        if let live::Update::Transfer(id,result)=update{
+                            if id==reader.model.serial { reader.finish_transfer(result,cx); }
                             return;
                         }
                         if let live::Update::Draft(id, result) = update {
@@ -425,6 +433,7 @@ impl Reader {
         self.search = None;
         self.review_link = None;
         self.composer = None;
+        self.choosing_destination = false;
         self.auto_read = false;
         self.auto_read_request = None;
         self.folder_scroll = ScrollHandle::new();

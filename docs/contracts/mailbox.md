@@ -105,8 +105,11 @@ Rebuild the active prefix, counts and selected thread after a change.
 Check the returned item state or folder-local summary before reporting success.
 
 When supplied, show sender address, To, Cc and attachment names, sizes and
-inline status. Treat them as inert display metadata. Retain them across
-partial updates in memory. They do not enable downloading or opening a file.
+inline status. Retain them across partial updates in memory. Only an
+explicit Save as action for a file with a mailbox attachment ID can
+request bytes. Check membership in the fresh item first. A native picker
+chooses the destination. Publish a private file without replacing an
+existing path. Never open it automatically.
 
 ## Move a conversation
 
@@ -171,7 +174,7 @@ it. Ctrl+R, Ctrl+Shift+R and Ctrl+Shift+F prepare a reply, reply all or
 forward for the first displayed message. The action under a message targets
 that specific item. Require readable body text. Keep the source item ID,
 normalize the subject to one line and quote the available history as text.
-Do not copy original attachments into a forward.
+Never select original files for upload. Show inherited server files for review.
 
 Use explicit address fields only. Prefer ReplyTo when present. Reply all adds
 original To and Cc addresses. Exclude the primary address and duplicates.
@@ -182,8 +185,7 @@ messages. Review all fields, especially aliases and missing addresses.
 Tab and Shift+Tab change fields. In offline demos Escape hides the draft. Edits and selected
 paths remain in memory until discard or session end. App-initiated close
 asks before discarding. Session loss or process exit can lose the draft.
-A late picker result cannot populate another draft. Selecting files does
-not read or upload their contents. No service draft or delivery is implied.
+A late picker result cannot populate another draft. In the demo, selecting files keeps only local paths.
 
 ### Mailbox-backed editor
 
@@ -192,6 +194,10 @@ Drafts folder, editing schedules a save after 1.5 seconds of inactivity.
 Ctrl+S saves immediately. Accept only complete, distinct SMTP addresses.
 Editing during a save retains the newer text. Closing a saved editor leaves
 the draft in Drafts. Edit draft opens that specific message with a fresh
-change key. Send requires saved, reviewed fields, a recipient and a Sent
-Items destination. A pending or uncertain delivery cannot be resubmitted.
-Check Sent Items only reads. The demo stays session-local.
+change key. Attach queues files for upload to that draft. Verify the
+updated list after each upload or removal. Failure blocks pending files
+from submission. Cancelling stops queued work and prevents publication
+of a pending download. An upload already dispatched can finish and require
+explicit removal. A pending or uncertain delivery cannot be resubmitted.
+Check Sent Items only reads. The live session refuses native sending until
+label policy is supported. Finish labeling and delivery in Outlook.

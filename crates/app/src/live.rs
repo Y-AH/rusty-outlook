@@ -29,6 +29,7 @@ pub enum Action {
     OpenInbox,
     Write(Mutation),
     Draft(Arc<outlook_web::DraftCommand>),
+    Transfer(Arc<outlook_web::Transfer>),
     More,
     Thread(ConversationId),
     Message(ConversationId, ItemId),
@@ -65,7 +66,7 @@ impl Mode {
 
     pub fn permits(&self, action: &Action) -> bool {
         match action {
-            Action::Write(_) | Action::Draft(_) => {
+            Action::Write(_) | Action::Draft(_) | Action::Transfer(_) => {
                 !self.startup_page && self.access.lists == Access::Verified
             }
             Action::OpenInbox => self.startup_page && self.access.lists != Access::Unavailable,
@@ -89,6 +90,7 @@ struct Request {
 }
 
 pub enum Update {
+    Transfer(u64, outlook_web::TransferResult),
     Draft(u64, Box<outlook_web::DraftResult>),
     SigningIn,
     Snapshot {
@@ -108,6 +110,7 @@ pub enum Update {
 struct Cancellation {
     stop: Arc<AtomicBool>,
     serial: AtomicU64,
+    cancel_file: AtomicBool,
 }
 
 impl Cancellation {
@@ -163,8 +166,17 @@ impl Worker {
         self.cancel.serial.fetch_add(1, Ordering::AcqRel) + 1
     }
 
+    pub fn file_cancelled(&self) -> bool {
+        self.cancel.cancel_file.load(Ordering::Acquire)
+    }
+
+    pub fn cancel_file(&self) {
+        self.cancel.cancel_file.store(true, Ordering::Release);
+    }
+
     pub fn request(&self, folder: FolderId, action: Action) -> u64 {
         let serial = self.invalidate();
+        self.cancel.cancel_file.store(false, Ordering::Release);
         let _ = self.commands.send(Request {
             serial,
             folder,
@@ -296,7 +308,9 @@ impl Source {
         let mut status = "Up to date";
         let current = || cancel.current(request.serial);
         match &request.action {
-            Action::Write(_) | Action::Draft(_) => return Err(Error::Protocol), // Never enter the retry loop.
+            Action::Write(_) | Action::Draft(_) | Action::Transfer(_) => {
+                return Err(Error::Protocol);
+            } // Never enter the retry loop.
             Action::OpenInbox => {
                 let page = self.page(&request.folder, &Position::Offset(0))?;
                 outcome = mail.replace_page(page.rows, page.next);
@@ -445,6 +459,20 @@ impl Source {
     }
 }
 
+pub fn invalidate_file(mail: &mut Mailbox, mode: &Mode, task: &outlook_web::Transfer) {
+    use outlook_web::Transfer;
+    if let Transfer::Upload(d, ..) | Transfer::Remove(d, ..) = task {
+        mail.invalidate_thread(&d.version.conversation);
+        for (id, r) in mode.roles.iter() {
+            if *r == outlook_web::FolderRole::Drafts
+                && !mail.active_folder().is_some_and(|f| f.id == *id)
+            {
+                mail.restore_view(id, Vec::new(), Default::default());
+            }
+        }
+    }
+}
+
 pub fn invalidate_draft(
     mail: &mut Mailbox,
     mode: &Mode,
@@ -455,7 +483,7 @@ pub fn invalidate_draft(
     if matches!(command, C::Open(..)) {
         return;
     }
-    if let R::Saved(saved) = result {
+    if let R::Saved(saved) | R::ReviewAttachments(saved) = result {
         mail.invalidate_thread(&saved.version.conversation);
     }
     match command {
@@ -621,6 +649,21 @@ fn run(
         }
         // A write is dispatched at most once. Only reconciliation reads
         // may enter the retry loop below, even after an ambiguous result.
+        if let Action::Transfer(task) = &request.action {
+            let Source::Browser(session) = &mut source else {
+                let _ = updates.send_blocking(Update::Stale(id, "Files unavailable offline"));
+                continue;
+            };
+            if !mode.permits(&request.action) || !mail.select_folder(&request.folder) {
+                return Err(Error::Identity);
+            }
+            let result = session.transfer(&mail, task, || {
+                !cancel.current(id) || cancel.cancel_file.load(Ordering::Acquire)
+            })?;
+            invalidate_file(&mut mail, &mode, task);
+            let _ = updates.send_blocking(Update::Transfer(id, result));
+            continue;
+        }
         if let Action::Draft(command) = &request.action {
             let Source::Browser(session) = &mut source else {
                 let _ =

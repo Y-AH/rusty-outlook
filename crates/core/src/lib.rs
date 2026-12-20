@@ -7,7 +7,9 @@ mod sync;
 mod thread;
 pub use sync::{Messages, Page};
 
-pub use id::{AccountId, ConversationId, FolderId, InternetMessageId, ItemId, MailboxId};
+pub use id::{
+    AccountId, AttachmentId, ConversationId, FolderId, InternetMessageId, ItemId, MailboxId,
+};
 pub use mailbox::{
     Checkpoint, Conversation, Folder, FolderUpdate, Mailbox, PageOutcome, PageRequest, Position,
 };

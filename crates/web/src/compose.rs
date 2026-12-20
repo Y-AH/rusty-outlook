@@ -15,6 +15,7 @@ pub struct Version {
 pub struct SavedDraft {
     pub version: Version,
     pub draft: Draft,
+    pub attachments: Vec<outlook_core::Attachment>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -35,11 +36,13 @@ impl std::fmt::Debug for DraftCommand {
 pub enum DraftResult {
     Opened(SavedDraft),
     Saved(SavedDraft),
+    ReviewAttachments(SavedDraft),
     Discarded,
     Sent,
     Submitted,
     Uncertain,
     Rejected,
+    LabelPolicyUnavailable,
     Conflict,
     Unavailable,
 }
@@ -59,16 +62,16 @@ impl Startup {
 }
 
 impl<T: Transport> Service<T> {
-    fn inspect(&mut self, key: &ItemId) -> Result<Value> {
+    pub(crate) fn inspect(&mut self, key: &ItemId) -> Result<Value> {
         let data = self.transport.compose(Operation::Inspect(key))?;
         Ok(wire_mail::inspected(&data, key)?.clone())
     }
 
-    fn read_draft(&mut self, key: &ItemId, folder: &FolderId) -> Result<SavedDraft> {
+    pub(crate) fn read_draft(&mut self, key: &ItemId, folder: &FolderId) -> Result<SavedDraft> {
         wire_mail::draft(&self.inspect(key)?, folder, &self.identity.address)
     }
 
-    fn current_draft(&mut self, v: &Version, folder: &FolderId) -> Result<SavedDraft> {
+    pub(crate) fn current_draft(&mut self, v: &Version, folder: &FolderId) -> Result<SavedDraft> {
         let saved = self.read_draft(&v.item, folder)?;
         if &saved.version != v {
             return Err(Error::Checkpoint);
@@ -130,8 +133,10 @@ impl<T: Transport> Service<T> {
                 }
                 DraftCommand::Save(draft, previous) => {
                     draft.validate(false).map_err(|_| Error::Checkpoint)?;
+                    let mut expected_files = Vec::new();
+                    let mut created_key = None;
                     let key = if let Some(version) = previous {
-                        self.current_draft(version, drafts)?;
+                        expected_files = self.current_draft(version, drafts)?.attachments;
                         dispatched = true;
                         let data = self.transport.compose(Operation::Update(draft, version))?;
                         let id = wire_mail::saved_id(&data, "UpdateItem")?;
@@ -165,15 +170,30 @@ impl<T: Transport> Service<T> {
                             drafts,
                             source.as_ref().map(|v| v.change_key.as_str()),
                         ))?;
-                        wire_mail::saved_id(&data, "CreateItem")?
+                        let id = wire_mail::saved_id(&data, "CreateItem")?;
+                        created_key = wire_mail::result(&data, "CreateItem")?["Items"][0]["ItemId"]
+                            ["ChangeKey"]
+                            .as_str()
+                            .map(String::from);
+                        id
                     };
                     let mut saved = self.read_draft(&key, drafts)?;
+                    let response = previous.is_none() && draft.reference.is_some();
+                    if response && created_key.as_ref() != Some(&saved.version.change_key) {
+                        return Err(Error::Checkpoint);
+                    }
+                    // A smart response may inherit inline or regular files.
+                    // Surface them for explicit removal without a cascade of writes.
+                    let inherited = response && !saved.attachments.is_empty();
+                    if inherited {
+                        expected_files = saved.attachments.clone();
+                    }
+                    if saved.attachments != expected_files {
+                        return Err(Error::Checkpoint);
+                    }
                     // Smart responses may append extra history. Restore exactly
                     // the editor's reviewed text and explicit recipients.
-                    if previous.is_none()
-                        && draft.reference.is_some()
-                        && !same_content(draft, &saved.draft)
-                    {
+                    if response && !same_content(draft, &saved.draft) {
                         let data = self
                             .transport
                             .compose(Operation::Update(draft, &saved.version))?;
@@ -182,10 +202,14 @@ impl<T: Transport> Service<T> {
                         }
                         saved = self.read_draft(&key, drafts)?;
                     }
-                    if !same_content(draft, &saved.draft) {
+                    if !same_content(draft, &saved.draft) || saved.attachments != expected_files {
                         return Err(Error::Checkpoint);
                     }
-                    Ok(DraftResult::Saved(saved))
+                    Ok(if inherited {
+                        DraftResult::ReviewAttachments(saved)
+                    } else {
+                        DraftResult::Saved(saved)
+                    })
                 }
                 DraftCommand::Discard(v) => {
                     self.current_draft(v, drafts)?;
@@ -273,7 +297,16 @@ fn same_content(a: &Draft, b: &Draft) -> bool {
 }
 
 impl Session {
+    /// The mailbox endpoint can accept mail without performing Outlook's
+    /// mandatory sensitivity-label checks. Do not infer permission from that.
+    pub const fn supports_label_policy() -> bool {
+        false
+    }
+
     pub fn compose(&mut self, mail: &Mailbox, command: &DraftCommand) -> Result<DraftResult> {
+        if matches!(command, DraftCommand::Send(_)) && !Self::supports_label_policy() {
+            return Ok(DraftResult::LabelPolicyUnavailable);
+        }
         self.service.compose(mail, command)
     }
 }
@@ -316,7 +349,7 @@ mod tests {
     }
     fn item(folder: &str, key: &str) -> Value {
         single(
-            json!({"__type":"GetItemResponseMessage:#Exchange","Items":[{
+            json!({"__type":"ItemInfoResponseMessage:#Exchange","Items":[{
                 "__type":"Message:#Exchange","IsDraft":folder=="drafts","ItemId":{"Id":"D","ChangeKey":key},
                 "ParentFolderId":{"Id":folder},"ConversationId":{"Id":"C"},
                 "ToRecipients":[{"EmailAddress":"alex@example.invalid"}],"Subject":"draft",
@@ -405,6 +438,25 @@ mod tests {
         }
         assert!(service.transport.writes.is_empty());
     }
+    #[test]
+    fn failed_draft_readback_is_uncertain_and_never_recreates() {
+        let fake = Mail {
+            writes: vec![],
+            replies: [Ok(write("CreateItem")), Err(Error::Offline)].into(),
+        };
+        let (mut service, inbox) = Service::connect(fake).unwrap();
+        let result = service
+            .compose(&inbox.mail, &DraftCommand::Save(edit(), None))
+            .unwrap();
+        assert!(matches!(result, DraftResult::Uncertain));
+        assert_eq!(service.transport.writes.len(), 1);
+    }
+
+    #[test]
+    fn live_submission_requires_label_policy_support() {
+        assert!(!Session::supports_label_policy());
+    }
+
     #[test]
     fn response_creation_keeps_source_and_never_sends() {
         use outlook_core::compose::Response;

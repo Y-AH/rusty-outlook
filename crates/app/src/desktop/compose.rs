@@ -28,6 +28,7 @@ pub(super) struct Composer {
     contacts: Vec<String>,
     files: Vec<PathBuf>,
     picker_failed: bool,
+    picking: bool,
     open: bool,
     discard: bool,
 }
@@ -64,6 +65,7 @@ impl Composer {
             contacts,
             files: Vec::new(),
             picker_failed: false,
+            picking: false,
             open: true,
             discard: false,
         }
@@ -210,9 +212,14 @@ impl Reader {
     }
 
     fn attach(&mut self, cx: &mut Context<Self>) {
-        let Some(draft) = self.composer.as_ref() else {
+        let Some(draft) = self.composer.as_mut() else {
             return;
         };
+        if draft.picking {
+            return;
+        }
+        draft.picking = true;
+        cx.notify();
         let token = draft.token.clone();
         let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
@@ -230,6 +237,7 @@ impl Reader {
                 else {
                     return;
                 };
+                draft.picking = false;
                 draft.picker_failed = false;
                 match result {
                     Ok(Ok(Some(paths))) => {
@@ -238,6 +246,7 @@ impl Reader {
                                 draft.files.push(path);
                             }
                         }
+                        this.upload_next(cx);
                     }
                     Ok(Ok(None)) => (),
                     _ => draft.picker_failed = true,
@@ -310,6 +319,7 @@ impl Reader {
     pub(super) fn composition(&mut self, cx: &mut Context<Self>) -> Div {
         let colors = self.colors;
         let bar = self.draft_bar(cx);
+        let saved_files = self.saved_files(cx);
         let busy = self.writing();
         let frozen = self.frozen();
         let draft = self.composer.as_mut().unwrap();
@@ -368,7 +378,7 @@ impl Reader {
                     .when(!self.compact && !frozen, |d| {
                         d.children(Self::format_buttons(colors, cx))
                     })
-                    .when(!frozen && !busy, |d| {
+                    .when(!frozen && !busy && !draft.picking, |d| {
                         d.child(
                             div()
                                 .id("attach")
@@ -397,6 +407,7 @@ impl Reader {
                     }),
             )
             .child(bar)
+            .child(saved_files)
             .when(self.compact && !frozen, |d| {
                 d.child(line().gap_4().children(Self::format_buttons(colors, cx)))
             })
@@ -415,16 +426,18 @@ impl Reader {
                                 .text_sm()
                                 .gap_3()
                                 .child(div().flex_1().truncate().child(single_line(&name)))
-                                .child(
-                                    div()
-                                        .id(("remove-file", i))
-                                        .cursor_pointer()
-                                        .child("Remove")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.composer.as_mut().unwrap().files.remove(i);
-                                            cx.notify();
-                                        })),
-                                )
+                                .when(!busy, |r| {
+                                    r.child(
+                                        div()
+                                            .id(("remove-file", i))
+                                            .cursor_pointer()
+                                            .child("Remove")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.composer.as_mut().unwrap().files.remove(i);
+                                                cx.notify();
+                                            })),
+                                    )
+                                })
                         })),
                 )
             });

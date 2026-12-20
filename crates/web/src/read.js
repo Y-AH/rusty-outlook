@@ -5,11 +5,12 @@
 async function (request) {
     if (!["https://outlook.office.com","https://outlook.cloud.microsoft"].includes(location.origin)) return {invalidOrigin: true};
     if (request.origin && location.origin !== request.origin) return {invalidOrigin: true};
+    const download = request.action === "GetFileAttachment";
     const signal = AbortSignal.timeout(20000);
     let response;
     try {
         response = await fetch(request.path, {
-            method: "POST", mode: "same-origin", credentials: "same-origin",
+            method: download ? "GET" : "POST", mode: "same-origin", credentials: "same-origin",
             redirect: "manual", cache: "no-store", referrerPolicy: "no-referrer",
             signal,
             headers: {"Content-Type": "application/json; charset=utf-8",
@@ -24,6 +25,33 @@ async function (request) {
     const status = response.status;
     if (status === 0 && response.type !== "opaqueredirect") return {offline: true};
     if (status !== 200) return {status};
+    if (download) {
+        // Only a bounded binary response on the fixed service origin. Do not
+        // pass through filenames, redirects, login HTML or response headers.
+        const max = 8 * 1024 * 1024;
+        if (!response.body || !/^(attachment|inline)\b/i.test(response.headers.get("content-disposition") || ""))
+            return {status};
+        const reader = response.body.getReader();
+        const bytes = new Uint8Array(max);
+        let size = 0;
+        try {
+            for (;;) {
+                const {done,value} = await reader.read();
+                if (done) break;
+                if (value.length > max - size) {
+                    await reader.cancel();
+                    return {status, data:{tooLarge:true}};
+                }
+                bytes.set(value,size);
+                size += value.length;
+            }
+        } catch { return {offline:true}; }
+        // Each non-final chunk is a whole number of base64 triples.
+        const parts = [];
+        for (let i=0; i<size; i+=24576)
+            parts.push(btoa(String.fromCharCode(...bytes.subarray(i,Math.min(size,i+24576)))));
+        return {status, data:{Content:parts.join("")}};
+    }
     let data;
     try {
         data = await response.json();
@@ -59,7 +87,7 @@ async function (request) {
         "InternetMessageId","ParentInternetMessageId","IsRootNode",
         "SyncState","__type","ItemId","Id","From","Sender","DateTimeReceived","UniqueBody",
         "NormalizedBody","BodyType","Value","IsTruncated","IsRightsManaged",
-        "IsRead","IsDraft","ReplyTo","ToRecipients","CcRecipients","Attachments","Size","IsInline"
+        "AttachmentId","ContentType","IsRead","IsDraft","ReplyTo","ToRecipients","CcRecipients","Attachments","Size","IsInline"
     ]);
     if (request.compose) {
         for (const key of ["Subject","ChangeKey","BccRecipients","RoutingType","ItemClass",
@@ -79,8 +107,17 @@ async function (request) {
             return {__type, ItemId, ConversationId, IsRightsManaged: true};
         }
         if (key === "Attachments") {
-            if (!readsMessages || !Array.isArray(value)) return undefined;
-            return value.slice(0, 100).map(a => ({Name:a?.Name, Size:a?.Size, IsInline:a?.IsInline}));
+            if (!Array.isArray(value)) return undefined;
+            if (request.action === "CreateAttachment") {
+                if (value.length !== 1) return [];
+                const a = value[0];
+                return [{__type:a?.__type,AttachmentId:a?.AttachmentId}];
+            }
+            if (!readsMessages) return undefined;
+            return value.slice(0, request.compose ? 101 : 100).map(a => ({
+                __type:a?.__type,AttachmentId:a?.AttachmentId,ContentType:a?.ContentType,
+                Name:a?.Name, Size:a?.Size, IsInline:a?.IsInline
+            }));
         }
         if (key === "ReplyTo" || key === "ToRecipients" || key === "CcRecipients" || key === "BccRecipients") {
             if (!readsMessages || !Array.isArray(value)) return undefined;

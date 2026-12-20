@@ -9,6 +9,9 @@ pub(crate) enum Operation<'a> {
     Update(&'a Draft, &'a Version),
     Send(&'a Draft, &'a Version, &'a FolderId),
     Discard(&'a Version),
+    Upload(&'a Version, &'a str, &'a [u8]),
+    Remove(&'a outlook_core::AttachmentId),
+    Download(&'a outlook_core::AttachmentId),
 }
 
 fn target(folder: &FolderId) -> Value {
@@ -47,7 +50,7 @@ impl Operation<'_> {
                         "CcRecipients",
                         "BccRecipients",
                         "IsDraft",
-                        "ParentFolderId",
+                        "ItemParentId",
                         "ConversationId",
                         "InternetMessageId",
                         "HasAttachments",
@@ -115,6 +118,30 @@ impl Operation<'_> {
                 }
                 ("UpdateItem", body)
             }
+            Self::Upload(v, name, bytes) => {
+                use base64::prelude::*;
+                (
+                    "CreateAttachment",
+                    json!({"__type":"CreateAttachmentRequest:#Exchange",
+                    "ParentItemId":item_id(&v.item,&v.change_key),
+                    "Attachments":[{"__type":"FileAttachment:#Exchange","Name":name,
+                        "IsInline":false,"Content":BASE64_STANDARD.encode(bytes)}]}),
+                )
+            }
+            Self::Remove(id) => (
+                "DeleteAttachment",
+                json!({"__type":"DeleteAttachmentRequest:#Exchange",
+                "AttachmentIds":[{"__type":"AttachmentId:#Exchange","Id":id.as_str()}]}),
+            ),
+            Self::Download(id) => {
+                let query = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("id", id.as_str())
+                    .append_pair("isDownload", "true")
+                    .finish();
+                return Ok(
+                    json!({"action":"GetFileAttachment","path":format!("/owa/service.svc/s/GetFileAttachment?{query}")}),
+                );
+            }
             Self::Discard(version) => (
                 "DeleteItem",
                 json!({"__type":"DeleteItemRequest:#Exchange",
@@ -130,7 +157,11 @@ impl Operation<'_> {
 
 pub(crate) fn result<'a>(data: &'a Value, kind: &str) -> Result<&'a Value> {
     let msg = single(data)?;
-    if msg["__type"] != format!("{kind}ResponseMessage:#Exchange") {
+    let common = matches!(kind, "GetItem" | "CreateItem")
+        && msg["__type"] == "ItemInfoResponseMessage:#Exchange";
+    let attachment =
+        kind == "CreateAttachment" && msg["__type"] == "AttachmentInfoResponseMessage:#Exchange";
+    if !common && !attachment && msg["__type"] != format!("{kind}ResponseMessage:#Exchange") {
         return Err(Error::Protocol);
     }
     Ok(msg)
@@ -220,15 +251,21 @@ pub(crate) fn draft(item: &Value, folder: &FolderId, own: &str) -> Result<SavedD
             .replace("\r\n", "\n"),
     };
     draft.validate(false).map_err(|_| Error::Checkpoint)?;
-    if item["HasAttachments"] == true
+    let attachments = super::details(item).attachments.unwrap_or_default();
+    let mut ids = HashSet::new();
+    if (item["HasAttachments"] == true && attachments.is_empty())
         || item["Attachments"]
             .as_array()
-            .is_some_and(|a| !a.is_empty())
+            .is_some_and(|a| a.len() != attachments.len())
+        || attachments
+            .iter()
+            .any(|a| a.id.as_ref().is_none_or(|id| !ids.insert(id)))
     {
         return Err(Error::Checkpoint);
     }
     Ok(SavedDraft {
         version: version(item)?,
         draft,
+        attachments,
     })
 }

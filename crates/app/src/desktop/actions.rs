@@ -12,7 +12,7 @@ impl Reader {
     pub(super) fn writing(&self) -> bool {
         matches!(
             self.model.pending,
-            Some(Action::Write(_) | Action::Draft(_))
+            Some(Action::Write(_) | Action::Draft(_) | Action::Transfer(_))
         )
     }
 

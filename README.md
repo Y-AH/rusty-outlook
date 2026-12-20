@@ -31,15 +31,19 @@ Ctrl+click up to 50 conversations in one folder to mark them together.
 Use **Move…** to archive, move to Deleted Items or restore to a chosen
 folder. Confirm the source and destination before applying the move.
 Automatic marking is off by default. Read receipts are suppressed. These
-write paths have offline test coverage and await live acceptance.
+actions have partial live coverage on disposable mail. See the tracker for details.
 
 Use **New mail** or **Ctrl+N**, or reply, reply all or forward from a
 message. Enter full email addresses separated by commas or semicolons.
 When mailbox drafts are available, edits save after a pause. **Ctrl+S**
 saves immediately. Close a saved editor and choose **Edit draft** in
-Drafts to resume. Review the saved recipients and message before choosing
-**Send**. When submission is uncertain, check Sent Items before taking
-further action. Check the [tracker](docs/tracker.md) for live acceptance.
+Drafts to resume. **Attach file** uploads to the mailbox draft (up to
+3 MiB per file). Review all attachments, including files added by Outlook
+on replies. Use **Save as…** for incoming files up to 8 MiB. Live download
+verification is pending.
+
+**Use Outlook to label and send the saved draft.** Native submission is
+blocked until Rusty Outlook can enforce the mailbox sensitivity-label policy.
 Offline demos keep the working draft in memory.
 
 The app checks the primary mailbox identity before showing mail. Message text

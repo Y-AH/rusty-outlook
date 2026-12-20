@@ -402,3 +402,25 @@ Inspect the actual saved item with GetItem, including Bcc, body, draft
 status, parent and change key. Discard uses DeleteItem with MoveToDeletedItems.
 A matching copy under sentitems confirms filing. A submission response on
 its own does not confirm filing or receipt.
+
+### Response and attachment checks
+
+On 2026-12-20 a successful GetItem result used ItemInfoResponseMessage.
+Use ItemParentId in the requested property list for ParentFolderId in the
+item. Fresh readback confirmed the version, draft flag, explicit recipients,
+plain text and parent for a disposable draft. A reply could include files
+without any user-selected upload. Inspect Attachments on every readback.
+
+CreateAttachment uses a versioned ParentItemId and one FileAttachment.
+DeleteAttachment targets one ID checked on the current draft. Read back
+the entire file list after either operation. GetAttachment as JSON returned
+HTTP 400. Archived GetFileAttachment URLs used a separate attachment
+host. The adapter attempts only a fixed same-origin GET with an encoded
+attachment ID and redirects disabled. Its binary response handling has
+a disposable browser test. Never transfer authorization to another host.
+
+The October compose script distinguishes Sensitivity, MSIPLabelGuid
+and conditional ComplianceId paths. The native request did not implement
+the latter two. Microsoft's [Office label guidance](https://learn.microsoft.com/en-us/purview/sensitivity-labels-office-apps)
+describes default labels and Outlook prompts on send. The effective policy
+and final label on the test message remain unknown. See ADR 0015.

@@ -26,6 +26,7 @@ macro_rules! identifier {
 }
 
 identifier!(AccountId);
+identifier!(AttachmentId);
 identifier!(MailboxId);
 identifier!(FolderId);
 identifier!(ConversationId);

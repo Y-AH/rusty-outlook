@@ -558,7 +558,7 @@ fn protected(value: &Value) -> bool {
     .any(|key| !value[key].is_null() && value[key] != false)
 }
 
-fn details(item: &Value) -> outlook_core::MessageDetails {
+pub(crate) fn details(item: &Value) -> outlook_core::MessageDetails {
     let recipients = |key: &str| {
         item[key].as_array().map(|values| {
             values
@@ -589,6 +589,10 @@ fn details(item: &Value) -> outlook_core::MessageDetails {
                 .take(100)
                 .filter_map(|a| {
                     Some(outlook_core::Attachment {
+                        id: (a["__type"] == "FileAttachment:#Exchange")
+                            .then(|| id(&a["AttachmentId"]).ok())
+                            .flatten(),
+                        content_type: a["ContentType"].as_str().map(String::from),
                         name: a["Name"].as_str()?.into(),
                         size: a["Size"].as_u64(),
                         inline: a["IsInline"].as_bool().unwrap_or(false),

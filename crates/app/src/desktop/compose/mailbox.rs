@@ -9,6 +9,7 @@ pub(super) struct State {
     saving: Option<u64>,
     status: Option<&'static str>,
     blocked: bool,
+    inherited: Vec<outlook_core::AttachmentId>,
     check_sent: bool,
     timer: Option<gpui::Task<()>>,
 }
@@ -26,6 +27,15 @@ impl Composer {
         }
     }
 
+    fn ready_to_send(&self) -> bool {
+        outlook_web::Session::supports_label_policy()
+            && self.clean()
+            && !self.state.blocked
+            && !self.discard
+            && self.state.inherited.is_empty()
+            && !self.picking
+    }
+
     fn clean(&self) -> bool {
         self.state.saved.is_some()
             && self.state.clean == self.state.revision
@@ -33,7 +43,7 @@ impl Composer {
     }
 
     pub(super) fn may_close(&self) -> bool {
-        self.clean() && !self.state.blocked
+        self.clean() && !self.state.blocked && !self.picking
     }
 }
 
@@ -144,7 +154,7 @@ impl Reader {
         let Some(d) = self.composer.as_mut() else {
             return;
         };
-        if !d.clean() || d.state.blocked || d.discard {
+        if !d.ready_to_send() {
             return;
         }
         if let Err(e) = d.content().validate(true) {
@@ -186,6 +196,7 @@ impl Reader {
             self.model.mode.roles.get(&self.folder().id),
             Some(FolderRole::Drafts | FolderRole::Sent)
         );
+        let inherited = matches!(result, Result::ReviewAttachments(_));
         match result {
             Result::Opened(saved) => {
                 let mut d = Composer::new(saved.draft.clone(), self.mail());
@@ -201,13 +212,23 @@ impl Reader {
                     "Draft discarded"
                 };
             }
-            Result::Saved(saved) => {
+            Result::Saved(saved) | Result::ReviewAttachments(saved) => {
                 if let Some(d) = self.composer.as_mut() {
+                    if inherited {
+                        d.state.inherited = saved
+                            .attachments
+                            .iter()
+                            .filter_map(|a| a.id.clone())
+                            .collect();
+                    }
                     d.state.saved = Some(saved);
                     d.state.clean = d.state.saving.take().unwrap_or(d.state.revision);
                     d.state.status = None;
                     if d.state.clean != d.state.revision {
                         self.changed(cx);
+                    } else if !d.files.is_empty() {
+                        self.upload_next(cx);
+                        refresh = false;
                     }
                 }
             }
@@ -222,6 +243,9 @@ impl Reader {
                     }
                     Result::Uncertain => "Change uncertain · Check Drafts before trying again.",
                     Result::Conflict => "Draft changed or unsupported. Check Drafts and reopen it.",
+                    Result::LabelPolicyUnavailable => {
+                        "Choose a sensitivity label and send from Outlook."
+                    }
                     Result::Rejected => "Outlook declined this message. Review the draft.",
                     _ => "Couldn’t check the draft. Try again later.",
                 };
@@ -248,7 +272,8 @@ impl Reader {
     }
 
     pub(super) fn frozen(&self) -> bool {
-        self.composer.as_ref().is_some_and(|d| d.state.blocked)
+        matches!(self.model.pending, Some(Action::Transfer(_)))
+            || self.composer.as_ref().is_some_and(|d| d.state.blocked)
             || matches!(&self.model.pending,Some(Action::Draft(command)) if !matches!(&**command,Command::Save(..)))
     }
 
@@ -258,6 +283,12 @@ impl Reader {
         let pending = self.writing();
         let status = if !active {
             "Local draft · Cleared when this session ends"
+        } else if let Some(Action::Transfer(t)) = &self.model.pending {
+            match &**t {
+                Transfer::Upload(..) => "Uploading attachment…",
+                Transfer::Remove(..) => "Removing attachment…",
+                Transfer::Download(..) => "Downloading attachment…",
+            }
         } else if let Some(Action::Draft(c)) = &self.model.pending {
             match &**c {
                 Command::Send(_) => "Sending…",
@@ -267,14 +298,18 @@ impl Reader {
             }
         } else if let Some(status) = d.state.status {
             status
+        } else if !d.state.inherited.is_empty() {
+            "Outlook added files from the original message. Review and remove them before sending."
         } else if !d.files.is_empty() {
-            "Remove pending files before sending"
+            "Waiting to upload"
+        } else if d.clean() && !outlook_web::Session::supports_label_policy() {
+            "Saved to Drafts · Choose a sensitivity label and send in Outlook"
         } else if d.clean() {
             "Saved to Drafts"
         } else {
             "Unsaved changes"
         };
-        let can_send = d.clean()
+        let can_send = d.ready_to_send()
             && self
                 .model
                 .mode
@@ -285,7 +320,9 @@ impl Reader {
             .gap_3()
             .text_sm()
             .when(active && !pending && !d.state.blocked, |bar| {
-                if can_send {
+                if !d.files.is_empty() {
+                    bar.child(self.read_button("upload","Upload files",Self::upload_next,cx))
+                } else if can_send {
                     bar.child(self.read_button("send", "Send", Self::send_draft, cx))
                 } else if !d.clean() {
                     bar.child(self.read_button("save", "Save draft", Self::save_draft, cx))
@@ -293,6 +330,8 @@ impl Reader {
                     bar
                 }
             })
+            .when(matches!(&self.model.pending,Some(Action::Transfer(t)) if matches!(&**t,Transfer::Upload(..))),|bar|
+                bar.child(self.read_button("cancel-file","Cancel",Self::cancel_file,cx)))
             .when(d.state.check_sent && !pending, |bar| {
                 bar.child(self.read_button(
                     "check-sent",
@@ -353,5 +392,134 @@ impl Reader {
         } else {
             "Discard draft"
         }
+    }
+}
+
+use outlook_web::{Transfer, TransferResult};
+
+impl Reader {
+    pub(super) fn upload_next(&mut self, cx: &mut Context<Self>) {
+        if !self.cloud_drafts() || self.writing() || self.frozen() {
+            return;
+        }
+        let Some(d) = self.composer.as_mut() else {
+            return;
+        };
+        let Some(path) = d.files.first() else { return };
+        if d.state.saved.is_none() || d.state.revision != d.state.clean {
+            self.save_draft(cx);
+            return;
+        }
+        let task = Transfer::Upload(d.state.saved.as_ref().unwrap().clone(), path.clone());
+        self.request(Action::Transfer(Arc::new(task)), cx);
+    }
+
+    pub(in crate::desktop) fn finish_transfer(
+        &mut self,
+        result: TransferResult,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Action::Transfer(task)) = self.model.pending.take() else {
+            return;
+        };
+        let Some(mail) = self.model.mail.as_mut() else {
+            return;
+        };
+        live::invalidate_file(mail, &self.model.mode, &task);
+        let downloading = matches!(&*task, Transfer::Download(..));
+        let uncertain = matches!(result, TransferResult::Uncertain);
+        let changed = matches!(result, TransferResult::Changed(_));
+        let status = match result {
+            TransferResult::Downloaded => "Attachment saved",
+            TransferResult::Changed(saved) => {
+                if let Some(d) = self.composer.as_mut() {
+                    if let Transfer::Upload(_, path) = &*task {
+                        d.files.retain(|p| p != path);
+                    }
+                    d.state
+                        .inherited
+                        .retain(|id| saved.attachments.iter().any(|a| a.id.as_ref() == Some(id)));
+                    d.state.saved = Some(*saved);
+                    d.state.status = None;
+                    if self.worker.as_ref().is_some_and(Worker::file_cancelled) {
+                        d.state.status =
+                            Some("This upload finished before cancellation. Remove it to detach.");
+                    } else {
+                        self.upload_next(cx);
+                    }
+                }
+                "Attachments updated"
+            }
+            TransferResult::Failed => "Couldn’t transfer this file. Check the file and try again.",
+            TransferResult::Exists => "File exists. Choose a different name.",
+            TransferResult::Size if downloading => "Downloads are limited to 8 MB.",
+            TransferResult::Size => "Use files up to 3 MB each, at most 100 per draft.",
+            TransferResult::Cancelled => "Cancelled",
+            TransferResult::Uncertain => {
+                "Attachment change uncertain. Reopen Drafts before sending."
+            }
+        };
+        self.model.status = status;
+        if !downloading
+            && !changed
+            && let Some(d) = self.composer.as_mut()
+        {
+            d.state.status = Some(status);
+            d.state.blocked = uncertain;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn saved_files(&self, cx: &mut Context<Self>) -> Div {
+        let d = self.composer.as_ref().unwrap();
+        let mut rows = div().id("uploaded").max_h(px(76.)).overflow_y_scroll();
+        if let Some(saved) = &d.state.saved {
+            for (i, file) in saved.attachments.iter().enumerate() {
+                let Some(id) = file.id.clone() else {
+                    continue;
+                };
+                let size = file
+                    .size
+                    .map(|s| format!(" · {} KB", s.div_ceil(1024)))
+                    .unwrap_or_default();
+                let name = outlook_web::safe_name(&file.name);
+                rows = rows.child(
+                    line()
+                        .text_sm()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .child(format!("{name}{size} · Attached")),
+                        )
+                        .when(!self.writing() && !d.state.blocked && d.clean(), |r| {
+                            r.child(
+                                div()
+                                    .id(("detach", i))
+                                    .cursor_pointer()
+                                    .text_color(rgb(self.colors.blue))
+                                    .child("Remove")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(saved) = this
+                                            .composer
+                                            .as_ref()
+                                            .and_then(|d| d.state.saved.as_ref())
+                                        {
+                                            this.request(
+                                                Action::Transfer(Arc::new(Transfer::Remove(
+                                                    saved.clone(),
+                                                    id.clone(),
+                                                ))),
+                                                cx,
+                                            );
+                                        }
+                                    })),
+                            )
+                        }),
+                );
+            }
+        }
+        div().child(rows)
     }
 }
