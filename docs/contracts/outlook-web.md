@@ -60,7 +60,7 @@ errors. Request shapes are deliberately smaller than the captures. The
 plaintext options, browser cookie authorization and server effects still need
 live checks. See [synthetic tests](../../crates/web/src/tests.rs).
 
-There is no generic request, receipt, draft, delivery, attachment download or meeting operation. Sign-in and rendering boundaries
+There is no generic request, receipt or meeting response operation. Sign-in and rendering boundaries
 are defined in [ADR 0004](../adr/0004-chromium-read-session.md).
 
 ## Typed mailbox actions
@@ -383,3 +383,22 @@ and [notification](https://res.public.onecdn.static.microsoft/owamail/hashed-v1/
 bundles. The October compose trace referenced `owa.12812.m.02dff26a.js`, whose
 body was available in the older capture. These are build-specific references.
 Recheck the active build before relying on a branch for a live operation.
+
+## Mailbox composition on 2026-12-20
+
+The October compose requests (build 20261002003.15) used CreateItem,
+V2018_01_08, SaveOnly, newMail, ReplyAllToItem, ReferenceItemId with a
+change key, NewBodyContent and explicit SMTP OneOff recipients.
+The archived owa.12812.m.02dff26a.js supplies ReplyToItem, ReplyAllToItem,
+ForwardItem and UpdateItem with ItemChanges keyed by Id and ChangeKey.
+The update builder switches between SaveOnly and SendAndSaveCopy and
+sets the recipient fields, subject and body. These are static branches.
+
+[ADR 0015](../adr/0015-mailbox-composition.md) uses plain text, prevents
+overwrites on conflict, disables missing-item fallback and suppresses
+receipts. The [Exchange update semantics](https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/updateitem-operation)
+help interpret fields but do not establish Outlook Web support.
+Inspect the actual saved item with GetItem, including Bcc, body, draft
+status, parent and change key. Discard uses DeleteItem with MoveToDeletedItems.
+A matching copy under sentitems confirms filing. A submission response on
+its own does not confirm filing or receipt.

@@ -7,6 +7,7 @@ pub enum FolderRole {
     Archive,
     Deleted,
     Sent,
+    Drafts,
     Custom,
     Other,
 }
@@ -124,7 +125,7 @@ impl<T: Transport> Service<T> {
         if !startup
             .roles
             .get(&source.id)
-            .is_some_and(|r| *r != FolderRole::Other)
+            .is_some_and(|r| !matches!(r, FolderRole::Other | FolderRole::Drafts))
             || startup.roles.get(&change.destination) != Some(&change.role)
             || [&source.id, &change.destination].iter().any(|id| {
                 let fresh = startup.folders.iter().find(|f| &f.id == *id);

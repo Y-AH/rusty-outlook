@@ -2,7 +2,9 @@
 //! Wire values, service paths and browser control stay private to this crate.
 
 mod actions;
+mod compose;
 pub use actions::{FolderRole, MoveConversation, ReadScope, SetRead};
+pub use compose::{DraftCommand, DraftResult, SavedDraft, Version};
 mod browser;
 mod html;
 mod navigation;
@@ -155,6 +157,10 @@ trait Transport {
     }
 
     fn read(&mut self, read: Read<'_>) -> Result<Value>;
+
+    fn compose(&mut self, _request: wire::compose::Operation<'_>) -> Result<Value> {
+        Err(Error::ReadUnavailable)
+    }
 
     fn move_conversation(
         &mut self,

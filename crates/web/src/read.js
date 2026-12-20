@@ -43,7 +43,7 @@ async function (request) {
             findFolders: data.findFolders
         };
     }
-    // Never forward unused response headers, attachment metadata, user
+    // Never forward unused response headers, user
     // configuration or response diagnostics to the native side.
     const fields = new Set([
         "owaUserConfig","SessionSettings","IsExplicitLogon","IsShadowMailbox",
@@ -61,6 +61,11 @@ async function (request) {
         "NormalizedBody","BodyType","Value","IsTruncated","IsRightsManaged",
         "IsRead","IsDraft","ReplyTo","ToRecipients","CcRecipients","Attachments","Size","IsInline"
     ]);
+    if (request.compose) {
+        for (const key of ["Subject","ChangeKey","BccRecipients","RoutingType","ItemClass",
+            "IsSubmitted","HasAttachments","InReplyTo","IsDeliveryReceiptRequested",
+            "IsReadReceiptRequested","IsSendIndividually"]) fields.add(key);
+    }
     const readsMessages = request.action === "GetConversationItems" || request.action === "GetItem";
     const bodies = new WeakSet();
     let htmlBudget = 2 * 1024 * 1024;
@@ -77,16 +82,16 @@ async function (request) {
             if (!readsMessages || !Array.isArray(value)) return undefined;
             return value.slice(0, 100).map(a => ({Name:a?.Name, Size:a?.Size, IsInline:a?.IsInline}));
         }
-        if (key === "ReplyTo" || key === "ToRecipients" || key === "CcRecipients") {
+        if (key === "ReplyTo" || key === "ToRecipients" || key === "CcRecipients" || key === "BccRecipients") {
             if (!readsMessages || !Array.isArray(value)) return undefined;
-            return value.slice(0, 100).map(r => {
-                const {Name,EmailAddress} = r?.Mailbox ?? r ?? {};
-                return {Name, EmailAddress};
+            return value.slice(0, request.compose ? 101 : 100).map(r => {
+                const {Name,EmailAddress,RoutingType} = r?.Mailbox ?? r ?? {};
+                return {Name, EmailAddress, RoutingType};
             });
         }
         // Only complete, bounded HTML on an ordinary message may reach
         // the Rust text extractor. Never parse markup in the browser.
-        if (key === "UniqueBody" || key === "NormalizedBody") {
+        if ((request.compose && key === "Body" && this.ItemId) || key === "UniqueBody" || key === "NormalizedBody") {
             if (!readsMessages || !this.ItemId || this.__type !== "Message:#Exchange"
                 || !value || typeof value !== "object" || Array.isArray(value)) return undefined;
             bodies.add(value);

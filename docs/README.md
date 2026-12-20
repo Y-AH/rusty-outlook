@@ -39,6 +39,7 @@ describes contribution and verification boundaries.
 - [ADR 0012 — Scope and reconcile mailbox actions](adr/0012-mailbox-actions.md)
 - [ADR 0013 — Separate local composition from mailbox delivery](adr/0013-session-composition.md)
 - [ADR 0014 — Bound live content to a verified session](adr/0014-live-content-retention.md)
+- [ADR 0015 — Save and submit versioned drafts separately](adr/0015-mailbox-composition.md)
 
 ## Contracts
 

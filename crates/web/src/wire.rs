@@ -19,6 +19,7 @@ pub(super) enum Read<'a> {
 }
 
 mod bootstrap;
+pub(crate) mod compose;
 
 impl Read<'_> {
     pub(super) fn request(&self) -> Value {
@@ -287,6 +288,7 @@ pub(super) fn startup(data: &Value) -> Result<Startup> {
             Some("archive") => FolderRole::Archive,
             Some("deleteditems") => FolderRole::Deleted,
             Some("sentitems") => FolderRole::Sent,
+            Some("drafts") => FolderRole::Drafts,
             None | Some("") if f["FolderClass"] == "IPF.Note" && f["IsHidden"] != true => {
                 FolderRole::Custom
             }

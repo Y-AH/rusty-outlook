@@ -1,4 +1,4 @@
-//! Session-local draft preparation. No persistence, upload or delivery.
+//! Plain-text composition and validation shared by the editor and service.
 use crate::{Item, ItemId, MessageDetails, ReadingText};
 use std::collections::HashSet;
 
@@ -9,7 +9,7 @@ pub enum Response {
     Forward,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Draft {
     pub reference: Option<(Response, ItemId)>,
     pub to: String,
@@ -25,13 +25,85 @@ pub fn suggestion(address: &str) -> bool {
     let Some((local, domain)) = address.split_once('@') else {
         return false;
     };
-    !local.is_empty()
-        && !domain.is_empty()
-        && address.len() <= 254
-        && !domain.contains('@')
-        && address
+    let label = |part: &str| {
+        (1..=63).contains(&part.len())
+            && !part.starts_with('-')
+            && !part.ends_with('-')
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    address.len() <= 254
+        && (1..=64).contains(&local.len())
+        && !local.starts_with('.')
+        && !local.ends_with('.')
+        && !local.contains("..")
+        && local
             .bytes()
-            .all(|b| b.is_ascii_graphic() && !b"<>,;:\\\"()".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b".!#$%&'*+-/=?^_`{|}~".contains(&b))
+        && domain.contains('.')
+        && domain.split('.').all(label)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Invalid {
+    Address,
+    Duplicate,
+    Missing,
+    Limit,
+    Subject,
+    Body,
+}
+
+impl Invalid {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Address => "Enter full email addresses separated by commas or semicolons.",
+            Self::Duplicate => "Remove duplicate addresses from To, Cc and Bcc.",
+            Self::Missing => "Add at least one recipient to send.",
+            Self::Limit => "Use at most 100 recipients.",
+            Self::Subject => "Use a single subject line of up to 255 characters.",
+            Self::Body => "Use plain text up to 256 KB.",
+        }
+    }
+}
+
+impl Draft {
+    /// Never drop, infer or silently merge addresses across visibility levels.
+    pub fn validate(&self, sending: bool) -> Result<[Vec<&str>; 3], Invalid> {
+        let mut seen = HashSet::new();
+        let mut fields = [vec![], vec![], vec![]];
+        for (field, input) in fields.iter_mut().zip([&self.to, &self.cc, &self.bcc]) {
+            if input.chars().any(char::is_control) {
+                return Err(Invalid::Address);
+            }
+            let mut parts = input.split([';', ',']).peekable();
+            while let Some(part) = parts.next() {
+                let address = part.trim();
+                if address.is_empty() && parts.peek().is_none() {
+                    break;
+                }
+                if !suggestion(address) {
+                    return Err(Invalid::Address);
+                }
+                if !seen.insert(address.to_ascii_lowercase()) {
+                    return Err(Invalid::Duplicate);
+                }
+                if seen.len() > 100 {
+                    return Err(Invalid::Limit);
+                }
+                field.push(address);
+            }
+        }
+        if sending && seen.is_empty() {
+            return Err(Invalid::Missing);
+        }
+        if self.subject.chars().any(char::is_control) || self.subject.chars().count() > 255 {
+            return Err(Invalid::Subject);
+        }
+        if self.body.len() > 262144 || self.body.contains('\0') {
+            return Err(Invalid::Body);
+        }
+        Ok(fields)
+    }
 }
 
 fn recipients(details: &MessageDetails, kind: Response, own: &str) -> (String, String) {
@@ -108,6 +180,30 @@ fn single_line(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::Recipient;
+    #[test]
+    fn delivery_requires_complete_unambiguous_smtp_addresses() {
+        let mut draft = Draft::default();
+        assert!(draft.validate(false).is_ok());
+        assert_eq!(draft.validate(true), Err(Invalid::Missing));
+        draft.bcc = "only+test@example.invalid; ".into();
+        assert_eq!(
+            draft.validate(true).unwrap()[2],
+            ["only+test@example.invalid"]
+        );
+        draft.to = "ONLY+test@example.invalid".into();
+        assert_eq!(draft.validate(false), Err(Invalid::Duplicate));
+        for bad in [
+            "a@b",
+            "a..b@example.invalid",
+            "x@-x.example",
+            "a@example.invalid,,b@example.invalid",
+            "a@example.invalid\r\nb@example.invalid",
+        ] {
+            draft.to = bad.into();
+            assert_eq!(draft.validate(true), Err(Invalid::Address));
+        }
+    }
+
     fn people(list: &[&str]) -> Option<Vec<Recipient>> {
         Some(
             list.iter()

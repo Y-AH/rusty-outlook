@@ -571,6 +571,10 @@ impl Browser {
 }
 
 impl Transport for Browser {
+    fn compose(&mut self, request: wire::compose::Operation<'_>) -> Result<Value> {
+        self.dispatch(request.request()?, status)
+    }
+
     fn move_conversation(
         &mut self,
         change: &crate::MoveConversation,
