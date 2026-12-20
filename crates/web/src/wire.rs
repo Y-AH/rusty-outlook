@@ -361,12 +361,18 @@ pub(super) fn page(data: &Value, folder: &FolderId) -> Result<Page> {
 
 fn text(v: &Value) -> Change<Body> {
     match (v["BodyType"].as_str(), v["Value"].as_str()) {
-        (Some("Text"), Some(value)) => Change::Set(Body::Text(value.into())),
+        (Some("Text"), Some(value)) if !value.trim().is_empty() => {
+            Change::Set(Body::Text(value.into()))
+        }
         _ => Change::Omitted,
     }
 }
 
-pub(super) fn thread(data: &Value, requested: &ConversationId) -> Result<Messages> {
+pub(super) fn thread(
+    data: &Value,
+    requested: &ConversationId,
+    known: &[outlook_core::ConversationNode],
+) -> Result<Messages> {
     let conversation = &single(data)?["Conversation"];
     if id::<ConversationId>(&conversation["ConversationId"])? != *requested {
         return Err(Error::Identity);
@@ -379,11 +385,6 @@ pub(super) fn thread(data: &Value, requested: &ConversationId) -> Result<Message
             .map(required)
             .transpose()?
             .map(String::from),
-        truncated: conversation
-            .get("TotalConversationNodesCount")
-            .map(count)
-            .transpose()?
-            .is_some_and(|n| n as usize > nodes.len()),
         ..Messages::default()
     };
     for node in nodes {
@@ -425,6 +426,21 @@ pub(super) fn thread(data: &Value, requested: &ConversationId) -> Result<Message
             append_item(&mut messages, item, requested)?;
         }
     }
+    // A delta can contain just the changed nodes. Count prior nodes only
+    // when the whole delta can be correlated by Internet message ID.
+    if let Some(total) = conversation.get("TotalConversationNodesCount") {
+        let covered = if messages.nodes.len() == nodes.len() {
+            known
+                .iter()
+                .chain(&messages.nodes)
+                .map(|n| &n.message)
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+        } else {
+            nodes.len()
+        };
+        messages.truncated |= count(total)? as usize > covered;
+    }
     Ok(messages)
 }
 
@@ -434,8 +450,11 @@ fn append_item(messages: &mut Messages, item: &Value, requested: &ConversationId
     {
         return Err(Error::Identity);
     }
-    if required(&item["__type"])? != "Message:#Exchange" {
+    if required(&item["__type"])? != "Message:#Exchange" || item["IsRightsManaged"] == true {
         messages.unsupported += 1;
+        if !item["ItemId"].is_null() {
+            messages.withheld.push(id(&item["ItemId"])?);
+        }
         return Ok(());
     }
     messages.truncated |=
@@ -477,9 +496,21 @@ pub(super) fn batch(
                 .position(|i| i == &key)
                 .ok_or(Error::Identity)?;
             append_item(messages, item, conversation)?;
-            missing.swap_remove(index);
+            if messages.withheld.contains(&key)
+                || messages.items.iter().any(|i| i.id == key && has_text(i))
+            {
+                missing.swap_remove(index);
+            } else {
+                // Metadata-only success still needs a body. Keep the preview.
+                messages.failed.push(missing.swap_remove(index));
+            }
         }
     }
     messages.failed.extend(missing);
     Ok(())
+}
+
+pub(super) fn has_text(item: &ItemUpdate) -> bool {
+    matches!(item.unique_body, Change::Set(Body::Text(_)))
+        || matches!(item.normalized_body, Change::Set(Body::Text(_)))
 }

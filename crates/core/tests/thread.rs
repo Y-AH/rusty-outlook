@@ -98,3 +98,21 @@ fn html_tracking_urls_never_reach_the_reader_and_plain_urls_stay_text() {
         ReadingText::Normalized(text)
     );
 }
+
+#[test]
+fn blank_text_and_html_do_not_mask_readable_text_or_count_as_cached_bodies() {
+    let mut t = Thread::default();
+    t.merge([Ok(ItemUpdate {
+        unique_body: Change::Set(Body::Text(" \r\n".into())),
+        normalized_body: Change::Set(Body::Html("<p>text</p>".into())),
+        preview: Some("Excerpt".into()),
+        ..update("one")
+    })]);
+    assert!(t.cached_bodies().is_empty());
+    assert_eq!(t.items()[0].reading_text(), ReadingText::Preview("Excerpt"));
+    t.merge([Ok(ItemUpdate {
+        normalized_body: Change::Set(Body::Text("Full".into())),
+        ..update("one")
+    })]);
+    assert_eq!(t.items()[0].reading_text(), ReadingText::Normalized("Full"));
+}

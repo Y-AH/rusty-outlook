@@ -78,8 +78,12 @@ read keeps the previous view marked stale until the next identity check.
 Manual refresh rebuilds the loaded prefix in at most eight pages and
 refreshes the selected conversation if still present. Selection follows
 the conversation ID. Rows outside the replacement prefix need paging again.
-Other cached threads stay in memory. Failed or truncated threads cannot
-advance their sync state. Rate limiting requires a later manual retry.
+Other cached threads stay in memory. Failed, unsupported or truncated threads cannot
+advance their sync state. Discard a rejected checkpoint even if its one
+replacement read is partial. A metadata-only item reply keeps the preview
+and leaves a retry available. Enter repairs one failed ID without replacing
+the thread checkpoint or sibling warnings. Whitespace-only bodies and HTML
+do not satisfy a missing text read. Rate limiting requires a later manual retry.
 The [worker decision](../adr/0005-reader-refresh.md) records the tradeoffs.
 
 The [store](../../crates/store/src/lib.rs) persists only synthetic snapshots.

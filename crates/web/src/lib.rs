@@ -26,6 +26,7 @@ pub enum StartupCheck {
 /// contain URLs, headers, authentication responses or entire messages.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
+    Cancelled,
     Offline,
     Expired,
     AccessDenied,
@@ -103,7 +104,7 @@ impl Startup {
     }
 }
 
-use outlook_core::{Messages, Page};
+use outlook_core::{Messages, Page, Thread};
 
 use serde_json::Value;
 use wire::Read;
@@ -209,24 +210,43 @@ impl<T: Transport> Service<T> {
     fn thread(
         &mut self,
         id: &ConversationId,
-        state: Option<&str>,
-        cached: &[ItemId],
+        previous: &Thread,
+        current: impl Fn() -> bool,
     ) -> Result<Messages> {
+        let state = previous.sync_state.as_deref();
+        let known = if state.is_some() {
+            previous.nodes()
+        } else {
+            &[]
+        };
         let data = self.transport.read(Read::Thread(id, state))?;
-        let mut messages = match wire::thread(&data, id) {
+        let mut messages = match wire::thread(&data, id, known) {
             Err(Error::Checkpoint) if state.is_some() => {
+                if !current() {
+                    return Err(Error::Cancelled);
+                }
                 let data = self.transport.read(Read::Thread(id, None))?;
-                wire::thread(&data, id)?
+                let mut full = wire::thread(&data, id, &[])?;
+                full.reset_sync = true;
+                full
             }
             result => result?,
         };
+        let mut covered = previous
+            .cached_bodies()
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>();
+        covered.extend(messages.withheld.iter().cloned());
+        covered.extend(
+            messages
+                .items
+                .iter()
+                .filter(|item| wire::has_text(item))
+                .map(|item| item.id.clone()),
+        );
         let mut missing = Vec::new();
         for item in &messages.items {
-            if matches!(item.unique_body, Change::Omitted)
-                && matches!(item.normalized_body, Change::Omitted)
-                && !cached.contains(&item.id)
-                && !missing.contains(&item.id)
-            {
+            if covered.insert(item.id.clone()) {
                 missing.push(item.id.clone());
             }
         }
@@ -234,9 +254,29 @@ impl<T: Transport> Service<T> {
             messages.truncated = true;
         }
         for ids in missing.chunks(10).take(10) {
+            if !current() {
+                return Err(Error::Cancelled);
+            }
             let data = self.transport.read(Read::Items(ids))?;
             wire::batch(&data, id, ids, &mut messages)?;
         }
+        self.verify()?;
+        Ok(messages)
+    }
+
+    fn retry_item(
+        &mut self,
+        id: &ConversationId,
+        previous: &Thread,
+        item: &ItemId,
+    ) -> Result<Messages> {
+        if !previous.failed().contains(item) {
+            return Err(Error::Protocol);
+        }
+        let ids = std::slice::from_ref(item);
+        let data = self.transport.read(Read::Items(ids))?;
+        let mut messages = Messages::default();
+        wire::batch(&data, id, ids, &mut messages)?;
         self.verify()?;
         Ok(messages)
     }
@@ -295,10 +335,19 @@ impl Session {
     pub fn thread(
         &mut self,
         id: &ConversationId,
-        state: Option<&str>,
-        cached: &[ItemId],
+        previous: &Thread,
+        current: impl Fn() -> bool,
     ) -> Result<Messages> {
-        self.full_reader()?.thread(id, state, cached)
+        self.full_reader()?.thread(id, previous, current)
+    }
+
+    pub fn retry_item(
+        &mut self,
+        id: &ConversationId,
+        previous: &Thread,
+        item: &ItemId,
+    ) -> Result<Messages> {
+        self.full_reader()?.retry_item(id, previous, item)
     }
 
     pub fn verify(&mut self) -> Result<()> {

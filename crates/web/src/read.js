@@ -53,9 +53,16 @@ async function (request) {
         "HasAttachments","ConversationNodes","TotalConversationNodesCount",
         "InternetMessageId","ParentInternetMessageId","IsRootNode",
         "SyncState","__type","ItemId","Id","From","Sender","UniqueBody",
-        "NormalizedBody","BodyType","Value","IsTruncated"
+        "NormalizedBody","BodyType","Value","IsTruncated","IsRightsManaged"
     ]);
     const projected = JSON.stringify(data, function (key, value) {
+        // Forward only identifiers and an exclusion flag for protected mail.
+        // Never project license data or attempt decryption.
+        if (value?.ItemId && (value.IsRightsManaged || value.IsEncrypted ||
+            value.IsRestricted || value.RightsManagementLicenseData)) {
+            const {__type, ItemId, ConversationId} = value;
+            return {__type, ItemId, ConversationId, IsRightsManaged: true};
+        }
         if (key === "Value" && this.BodyType !== "Text") return undefined;
         if (key === "" || Array.isArray(this) || fields.has(key)) return value;
     });

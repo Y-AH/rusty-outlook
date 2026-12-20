@@ -587,7 +587,13 @@ mod tests {
             let folder = inbox.mail.active_folder().unwrap();
             assert_eq!(folder.rows().len(), 2);
             assert_eq!(service.folders().unwrap()[0].unread, Some(9));
-            let messages = service.thread(&folder.rows()[0].id, None, &[]).unwrap();
+            let messages = service
+                .thread(
+                    &folder.rows()[0].id,
+                    &outlook_core::Thread::default(),
+                    || true,
+                )
+                .unwrap();
             assert_eq!(messages.nodes[0].items.len(), 3);
             assert_eq!(messages.items.len(), 3);
             assert!(folder.rows()[0].unread.is_unread_in_folder());

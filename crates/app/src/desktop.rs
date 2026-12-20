@@ -348,7 +348,10 @@ impl Reader {
         let id = row.id.clone();
         if self.selected != Some(index) {
             self.body_scroll = ScrollHandle::new();
-            if matches!(self.model.pending, Some(Action::Thread(_))) {
+            if matches!(
+                self.model.pending,
+                Some(Action::Thread(_) | Action::Retry(..))
+            ) {
                 self.cancel(cx);
             }
         }
@@ -362,13 +365,13 @@ impl Reader {
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.selected_id()
-            && self
-                .mail()
-                .thread(&id)
-                .is_none_or(|t| !t.failed().is_empty() || t.truncated)
-        {
-            self.request(Action::Thread(id), cx);
+        if let Some(id) = self.selected_id() {
+            let thread = self.mail().thread(&id);
+            if let Some(item) = thread.and_then(|thread| thread.failed().first()) {
+                self.request(Action::Retry(id, item.clone()), cx);
+            } else if thread.is_none_or(|t| t.truncated) {
+                self.request(Action::Thread(id), cx);
+            }
         }
     }
 

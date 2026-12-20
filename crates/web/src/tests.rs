@@ -122,7 +122,7 @@ fn opening_mail_only_reads_and_preserves_folder_state() {
     );
     assert_eq!(mail.next_page().unwrap().position(), &Position::Offset(2));
     let id = "Ab".parse().unwrap();
-    let messages = service.thread(&id, None, &[]).unwrap();
+    let messages = service.thread(&id, &Thread::default(), || true).unwrap();
     assert_eq!(messages.nodes[0].message.as_str(), "<synthetic>");
     assert_eq!(
         messages.nodes[0].parent.as_ref().unwrap().as_str(),
@@ -181,13 +181,13 @@ fn mismatched_or_failed_responses_do_not_become_empty_mail() {
         Err(Error::Identity)
     ));
     assert!(matches!(
-        wire::thread(&thread(), &"ab".parse().unwrap()),
+        wire::thread(&thread(), &"ab".parse().unwrap(), &[]),
         Err(Error::Identity)
     ));
     let mut denied = thread();
     denied["Body"]["ResponseMessages"]["Items"][0]["ResponseCode"] = json!("ErrorAccessDenied");
     assert!(matches!(
-        wire::thread(&denied, &"Ab".parse().unwrap()),
+        wire::thread(&denied, &"Ab".parse().unwrap(), &[]),
         Err(Error::AccessDenied)
     ));
     let mut malformed = page();
@@ -252,7 +252,7 @@ fn reject_an_identity_change_while_opening_a_thread() {
     );
     let (mut service, _) = Service::connect(fake).unwrap();
     assert!(matches!(
-        service.thread(&"Ab".parse().unwrap(), None, &[]),
+        service.thread(&"Ab".parse().unwrap(), &Thread::default(), || true),
         Err(Error::Identity)
     ));
 }
@@ -354,11 +354,21 @@ fn rejected_thread_state_retries_once_and_skips_cached_bodies() {
         request["body"]["Body"]["Conversations"][0]["SyncState"],
         "old"
     );
-    let messages = service
-        .thread(&id, Some("old"), &["three".parse().unwrap()])
+    let mut previous = Thread::default();
+    previous.sync_state = Some("old".into());
+    let mut update = wire::thread(&thread(), &id, &[])
+        .unwrap()
+        .items
+        .pop()
         .unwrap();
+    update.normalized_body = Change::Set(outlook_core::Body::Text("cached".into()));
+    previous.merge([Ok(update)]);
+    let messages = service.thread(&id, &previous, || true).unwrap();
     assert_eq!(messages.sync_state.as_deref(), Some("new"));
     assert!(messages.failed.is_empty());
+    assert!(messages.reset_sync);
+    previous.apply(messages);
+    assert!(previous.sync_state.is_none());
 }
 
 #[test]
@@ -368,12 +378,15 @@ fn malformed_nodes_and_unknown_item_kinds_are_distinct() {
         let mut data = thread();
         data["Body"]["ResponseMessages"]["Items"][0]["Conversation"]["ConversationNodes"] =
             json!([bad]);
-        assert!(matches!(wire::thread(&data, &id), Err(Error::Protocol)));
+        assert!(matches!(
+            wire::thread(&data, &id, &[]),
+            Err(Error::Protocol)
+        ));
     }
     let mut data = thread();
     data["Body"]["ResponseMessages"]["Items"][0]["Conversation"]["ConversationNodes"][0]["Items"]
         [0]["__type"] = json!("FutureKind");
-    assert_eq!(wire::thread(&data, &id).unwrap().unsupported, 2);
+    assert_eq!(wire::thread(&data, &id, &[]).unwrap().unsupported, 2);
 }
 
 #[test]
@@ -417,7 +430,9 @@ fn missing_bodies_are_requested_in_bounded_batches() {
         identity: wire::identity(&startup()).unwrap(),
         transport: Batches(Vec::new()),
     };
-    let messages = service.thread(&"Ab".parse().unwrap(), None, &[]).unwrap();
+    let messages = service
+        .thread(&"Ab".parse().unwrap(), &Thread::default(), || true)
+        .unwrap();
     assert_eq!(service.transport.0, [10; 10]);
     assert!(messages.truncated);
     let mut thread = outlook_core::Thread::default();
@@ -552,4 +567,136 @@ fn first_start_does_not_require_cached_view_preferences() {
         request["headers"][key] = json!("invalid");
         assert_eq!(Read::Startup.validate_bootstrap(&request), Err(check));
     }
+}
+
+#[test]
+fn metadata_only_repair_is_retryable_without_refetching_the_thread() {
+    let id: ConversationId = "Ab".parse().unwrap();
+    let mut repaired = items();
+    repaired["Body"]["ResponseMessages"]["Items"][0]["Items"][0]["NormalizedBody"] =
+        json!({"BodyType":"Text","Value":"Complete text"});
+    let fake = Fake(
+        vec![
+            ("StartupData", startup()),
+            ("FindConversation", page()),
+            ("StartupData", startup()),
+            ("GetConversationItems", thread()),
+            ("GetItem", items()),
+            ("StartupData", startup()),
+            ("GetItem", repaired),
+            ("StartupData", startup()),
+        ]
+        .into_iter(),
+    );
+    let (mut service, mut inbox) = Service::connect(fake).unwrap();
+    let previous = inbox.mail.thread_mut(id.clone());
+    previous.apply(service.thread(&id, previous, || true).unwrap());
+    let failed = "three".parse().unwrap();
+    assert_eq!(previous.failed(), std::slice::from_ref(&failed));
+    assert_eq!(
+        previous.items()[1].reading_text(),
+        ReadingText::Preview("Safe")
+    );
+    assert!(
+        service
+            .retry_item(&id, previous, &"one".parse().unwrap())
+            .is_err()
+    );
+    previous.apply_items(service.retry_item(&id, previous, &failed).unwrap());
+    assert!(previous.failed().is_empty());
+    assert_eq!(previous.items().len(), 2);
+    assert_eq!(
+        previous.items()[1].reading_text(),
+        ReadingText::Normalized("Complete text")
+    );
+    assert!(previous.truncated);
+    assert_eq!(previous.unsupported, 1);
+    assert_eq!(service.transport.0.len(), 0);
+}
+
+#[test]
+fn protected_items_displace_cached_text_and_never_trigger_get_item() {
+    let mut data = thread();
+    let items = &mut data["Body"]["ResponseMessages"]["Items"][0]["Conversation"]["ConversationNodes"]
+        [0]["Items"];
+    items[0]["IsRightsManaged"] = json!(true);
+    items[2]["IsRightsManaged"] = json!(true);
+    let fake = Fake(
+        vec![
+            ("StartupData", startup()),
+            ("FindConversation", page()),
+            ("StartupData", startup()),
+            ("GetConversationItems", data),
+            ("StartupData", startup()),
+        ]
+        .into_iter(),
+    );
+    let (mut service, mut inbox) = Service::connect(fake).unwrap();
+    let id: ConversationId = "Ab".parse().unwrap();
+    let previous = inbox.mail.thread_mut(id.clone());
+    previous.apply(wire::thread(&thread(), &id, &[]).unwrap());
+    assert_eq!(previous.items().len(), 2);
+    previous.apply(service.thread(&id, previous, || true).unwrap());
+    assert!(previous.items().is_empty());
+    assert_eq!(previous.unsupported, 3);
+    assert!(previous.failed().is_empty());
+}
+
+#[test]
+fn changed_node_only_preserves_parent_text_and_advances_sync() {
+    let id: ConversationId = "Ab".parse().unwrap();
+    let snapshot = |nodes: Value, state: &str| {
+        single(json!({"Conversation":{
+            "ConversationId":{"Id":"Ab"},"TotalConversationNodesCount":2,
+            "SyncState":state,"ConversationNodes":nodes
+        }}))
+    };
+    let a = json!({"InternetMessageId":"parent","Items":[{"__type":"Message:#Exchange",
+        "ItemId":{"Id":"a"},"UniqueBody":{"BodyType":"Text","Value":"Parent"}}]});
+    let mut b = json!({"InternetMessageId":"reply","ParentInternetMessageId":"parent","Items":[
+        {"__type":"Message:#Exchange","ItemId":{"Id":"b"},"UniqueBody":{"BodyType":"Text","Value":"Reply"}}]});
+    let initial = snapshot(json!([b, a]), "one");
+    b["Items"][0]["UniqueBody"] = Value::Null;
+    let delta = snapshot(json!([b]), "two");
+    let fake = Fake(
+        vec![
+            ("StartupData", startup()),
+            ("FindConversation", page()),
+            ("StartupData", startup()),
+            ("GetConversationItems", initial),
+            ("StartupData", startup()),
+            ("GetConversationItems", delta),
+            ("StartupData", startup()),
+        ]
+        .into_iter(),
+    );
+    let (mut service, mut inbox) = Service::connect(fake).unwrap();
+    let previous = inbox.mail.thread_mut(id.clone());
+    for state in ["one", "two"] {
+        previous.apply(service.thread(&id, previous, || true).unwrap());
+        assert_eq!(previous.sync_state.as_deref(), Some(state));
+        assert_eq!(previous.nodes().len(), 2);
+        assert_eq!(
+            previous.items()[0].reading_text(),
+            ReadingText::Unique("Reply")
+        );
+    }
+}
+
+#[test]
+fn superseded_read_stops_before_next_batch() {
+    let fake = Fake(
+        vec![
+            ("StartupData", startup()),
+            ("FindConversation", page()),
+            ("StartupData", startup()),
+            ("GetConversationItems", thread()),
+        ]
+        .into_iter(),
+    );
+    let (mut service, _) = Service::connect(fake).unwrap();
+    assert!(matches!(
+        service.thread(&"Ab".parse().unwrap(), &Thread::default(), || false),
+        Err(Error::Cancelled)
+    ));
 }

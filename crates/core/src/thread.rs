@@ -45,9 +45,11 @@ impl Item {
     }
     pub fn reading_text(&self) -> ReadingText<'_> {
         match (&self.unique_body, &self.normalized_body, &self.preview) {
-            (Some(Body::Text(text)), _, _) => ReadingText::Unique(text),
-            (_, Some(Body::Text(text)), _) => ReadingText::Normalized(text),
-            (_, _, Some(text)) => ReadingText::Preview(text),
+            (Some(Body::Text(text)), _, _) if !text.trim().is_empty() => ReadingText::Unique(text),
+            (_, Some(Body::Text(text)), _) if !text.trim().is_empty() => {
+                ReadingText::Normalized(text)
+            }
+            (_, _, Some(text)) if !text.trim().is_empty() => ReadingText::Preview(text),
             _ => ReadingText::Unavailable,
         }
     }
@@ -101,6 +103,11 @@ impl Thread {
 
     pub fn failed(&self) -> &[ItemId] {
         &self.failed
+    }
+
+    pub(crate) fn withhold(&mut self, ids: &[ItemId]) {
+        self.items.retain(|item| !ids.contains(&item.id));
+        self.failed.retain(|id| !ids.contains(id));
     }
 
     /// Keep earlier content on an item error. A successful retry clears only

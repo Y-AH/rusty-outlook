@@ -6,7 +6,7 @@ use crate::{
     synthetic::{Config, Failure, Provider, Scenario},
 };
 use outlook_core::{
-    Change, ConversationId, FolderId, FolderUpdate, Mailbox, Page, PageOutcome, Position,
+    Change, ConversationId, FolderId, FolderUpdate, ItemId, Mailbox, Page, PageOutcome, Position,
 };
 use outlook_web::{Error, Session, StartupCheck, State};
 use std::{
@@ -23,6 +23,7 @@ use std::{
 pub enum Action {
     More,
     Thread(ConversationId),
+    Retry(ConversationId, ItemId),
     Refresh(Option<ConversationId>),
 }
 
@@ -167,7 +168,13 @@ impl Source {
         }
     }
 
-    fn thread(&mut self, mail: &mut Mailbox, id: &ConversationId) -> Result<(), Error> {
+    fn thread(
+        &mut self,
+        mail: &mut Mailbox,
+        id: &ConversationId,
+        retry: Option<&ItemId>,
+        current: impl Fn() -> bool,
+    ) -> Result<(), Error> {
         if !mail
             .active_folder()
             .is_some_and(|folder| folder.rows().iter().any(|r| &r.id == id))
@@ -175,10 +182,19 @@ impl Source {
             return Ok(());
         }
         let thread = mail.thread_mut(id.clone());
-        let messages = match self {
-            Self::Browser(session) => {
-                session.thread(id, thread.sync_state.as_deref(), &thread.cached_bodies())?
+        if let Some(item) = retry {
+            if !thread.failed().contains(item) {
+                return Ok(());
             }
+            let patch = match self {
+                Self::Browser(session) => session.retry_item(id, thread, item)?,
+                Self::Synthetic(_) => demo::retry(thread),
+            };
+            thread.apply_items(patch);
+            return Ok(());
+        }
+        let messages = match self {
+            Self::Browser(session) => session.thread(id, thread, current)?,
             Self::Synthetic(_) => demo::retry(thread),
         };
         thread.apply(messages);
@@ -208,6 +224,7 @@ impl Source {
         }
         let mut outcome = PageOutcome::Applied;
         let mut status = "Up to date";
+        let current = || cancel.current(request.serial);
         match &request.action {
             Action::More => {
                 if let Some(page_request) = mail.next_page() {
@@ -260,15 +277,17 @@ impl Source {
                 if let Some(id) = selected
                     && cancel.current(request.serial)
                 {
-                    self.thread(mail, id)?;
+                    self.thread(mail, id, None, current)?;
                 }
             }
-            Action::Thread(id) => self.thread(mail, id)?,
+            Action::Thread(id) => self.thread(mail, id, None, current)?,
+            Action::Retry(id, item) => self.thread(mail, id, Some(item), current)?,
         }
         if outcome == PageOutcome::Stalled {
             status = "Paging stalled · Refresh to restart";
         }
-        if let Action::Thread(id) | Action::Refresh(Some(id)) = &request.action
+        if let Action::Thread(id) | Action::Retry(id, _) | Action::Refresh(Some(id)) =
+            &request.action
             && mail
                 .thread(id)
                 .is_some_and(|t| t.truncated || t.unsupported > 0 || !t.failed().is_empty())
@@ -394,6 +413,7 @@ fn run(
                 _ => source.apply(&mut candidate, &request, cancel),
             };
             let status = match result {
+                Err(Error::Cancelled) => break,
                 // A failed navigation invalidates the parked browser context.
                 Err(e) if previews_only => return Err(e),
                 Err(Error::Offline) if scenario != Some(Scenario::Offline) && attempt < 2 => {
@@ -523,6 +543,7 @@ pub fn description(state: State) -> &'static str {
         }
         State::Connected => "Connected · Read only",
         State::Failed(error) => match error {
+            Error::Cancelled => "Read cancelled.",
             Error::Offline => {
                 "Outlook is offline or temporarily unavailable. Check your connection and retry."
             }
@@ -671,7 +692,7 @@ mod tests {
             1
         );
         for action in [
-            Action::Thread(id.clone()),
+            Action::Retry(id.clone(), "p2".parse().unwrap()),
             Action::Refresh(Some(id.clone())),
         ] {
             model.serial = worker.request("inbox".parse().unwrap(), action);

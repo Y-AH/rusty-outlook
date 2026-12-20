@@ -30,7 +30,15 @@ mixed statuses and an invalid thread sync state. Limits are local choices.
 A rejected sync state can trigger one full thread read. Deletion signals,
 condition expiry codes, reduced text shapes, the Inbox parent as count root
 and live limits still need evidence. Browser projection drops non-text body
-values before transfer. A metadata-only success may still yield a preview.
+values before transfer. A metadata-only success keeps a preview and a retry for that ID.
+A superseded selection stops before the next batch. Count previously known
+nodes in a delta only when Internet message IDs allow correlation.
+
+The isolated projection conservatively withholds items flagged as rights
+managed, encrypted, restricted or carrying license data. Remove any matching
+earlier text and skip body repair. The [fixtures](../../crates/web/src/tests.rs)
+exercise this exclusion, a one-item retry and sparse node updates. These
+signals are defensive checks. Coverage of actual protection formats is open.
 
 Use the external directory tenant and user GUIDs as the account key and
 `MailboxGuid` as the mailbox key. Reject missing, shadow or explicit logons and
