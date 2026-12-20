@@ -75,9 +75,12 @@ profiles, symlinks, broad permissions and surviving Chromium singleton locks
 are rejected. Closing retains the browser's own state. Local sign-out removes
 the marked profile after shutdown. No real mail is intentionally cached.
 
-The service uses a 20-second fetch timeout. Interactive navigation can wait
+The isolated service uses a 20-second fetch timeout. The browser startup
+response wait is bounded at 30 seconds. Interactive navigation can wait
 up to 15 minutes. When idle the worker checks browser liveness every three
 seconds and rechecks the account after two minutes. A failed identity or liveness check clears
-the view. Manual transient reads can retry twice and show stale data.
+the view. A failed preview refresh closes the session because navigation
+invalidates the previous browser context. Independent manual reads can retry
+twice on transient failure and show stale data.
 Throttling does not trigger automatic retry. See the
 [runbook](runbook.md#check-the-experimental-connection) before connecting.

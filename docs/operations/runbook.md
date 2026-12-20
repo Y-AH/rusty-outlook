@@ -97,7 +97,15 @@ account owner handles interactive sign-in. Stop on a policy refusal.
    including its count. If these cannot be verified, sign out locally.
    Compare folder names, counts, subjects, senders and UTC delivery times
    against an independent list with automatic reading disabled. Check
-   **Load more** for a single boundary row. Switch folders during a request.
+   the status bar before testing further. In **Inbox previews only** mode,
+   verify the initial rows, counts and plain previews. Press **F5** once and
+   compare the account and selection. Leave the window open for the two-minute
+   identity check. Stop on a new login requirement or unexpected account.
+   Skip paging and full thread checks in this mode. Continue with steps 5
+   and 6 when testing restart and local sign-out is intended.
+
+   In the independent reader, check **Load more** for a single boundary row.
+   Switch folders during a request.
    Press **F5** to check hierarchy and sparse count refreshes.
 4. Open the unread conversation. Verify the body or labeled fallback, sender,
    folder, unchanged count and row indicator. Independently compare server
@@ -131,6 +139,7 @@ the fixed `Rusty Outlook ·` status in the launch terminal.
 | Busy profile | Close the owning reader. Never delete an unexplained lock or attach to another browser. |
 | Unsupported login destination, Outlook page or additional window | Stop and review the permitted browser flow. Never disable the guard or override policy. |
 | Mailbox startup HTTP 401 | Stop. The service did not accept the reader's request. Review the [current evidence](../contracts/outlook-web.md#startup-authorization) before repeating sign-in. This error alone gives no reason to switch passkeys. |
+| Startup blocked | The request failed validation before dispatch. Record only the fixed category, such as message count or folder settings. Do not capture login or supply a replacement request. |
 | Startup HTTP 440 or redirect | The session may have expired. Retry once if an approved session is available. |
 | Explicit access denial | Stop. Respect the account's policy. |
 | Unexpected startup or Inbox data, or identity mismatch | Keep the view empty. Investigate the relevant adapter stage using synthetic data. |
@@ -147,16 +156,20 @@ debug-pipe traffic, body text or identifiers. Do not supply custom headers.
 
 ```bash
 cargo test --locked -p outlook-web private_chrome_pipe_and_restart -- --ignored
+cargo test --locked -p outlook-web browser_owns_the_request -- --ignored
 ```
 
-This optional check uses a temporary profile and an installed headless browser.
-The disposable test build disables host resolution and avoids a desktop
+These checks use disposable profiles and an installed headless browser.
+The test build blocks resolution outside loopback and avoids a desktop
 keyring prompt. The visible live launch retains its normal credential store.
-It supplies a local bootstrap on the alternate Outlook origin, blocks the
+The first test supplies a local bootstrap on the alternate Outlook origin, blocks the
 synthetic startup POST and checks the inert page. It exercises a synthetic
 401 and successful responses for all five reads, the pipe, isolated world,
 response projection, restart and local cleanup. Live authorization remains
-an independent check.
+an independent check. The second test serves a synthetic response on
+loopback. Both fresh and saved-settings requests reach the web adapter.
+The browser page receives a failed fetch without the response data.
+The test also checks redirects and authorization failures.
 
 ## Exercise synthetic storage
 
@@ -202,6 +215,7 @@ cargo run --locked --features desktop -- --demo offline
 cargo run --locked --features desktop -- --demo interrupted
 cargo run --locked --features desktop -- --demo expired
 cargo run --locked --features desktop -- --demo unauthorized
+cargo run --locked --features desktop -- --demo previews
 cargo run --locked --features desktop -- --demo denied
 cargo run --locked --features desktop -- --demo partial
 cargo run --locked --features desktop -- --demo switch
@@ -211,6 +225,8 @@ Switch folders during the slow refresh or press **Esc**. The previous
 response must not change the new selection. Network exhaustion, interruption
 and offline startup leave a readable snapshot. Expiry and denial clear the
 view. Unauthorized simulates startup HTTP 401 before a snapshot is loaded.
+Previews shows only Inbox summaries and folder counts. Change selection,
+press **F5** and check that the preview and selection remain visible.
 **Retry demo** restores the synthetic reader without any browser.
 Partial opens the failed reply. Switch starts with the second account.
 In-memory offline and interrupted modes use preloaded fixtures.

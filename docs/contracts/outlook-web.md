@@ -8,6 +8,8 @@ The observed operations below do not establish live authorization.
 ## Phase 1 adapter
 
 The [request builder](../../crates/web/src/wire.rs) admits five reads.
+The [bootstrap validator](../../crates/web/src/wire/bootstrap.rs) admits
+only the browser's own `StartupData` read under [ADR 0006](../adr/0006-browser-inbox-previews.md).
 The origin must be HTTPS on `outlook.office.com` or `outlook.cloud.microsoft`.
 Paths, actions, shapes and POST settings are fixed. Folder and conversation
 identifiers travel as data. The browser does not follow service redirects.
@@ -59,6 +61,32 @@ startup request even after preserving the bootstrap origin. This failed
 before identity verification or `FindConversation`. Browser cookies alone
 did not establish mailbox access in this test. The bootstrap's original
 request remained blocked, so its result is unknown.
+
+**Observed response structure.** An in-memory allowlist of protocol
+fields from the 2026-12-20 capture (build `20261207005.06`) confirmed the
+October shape. Both returned primary identity fields, 72 hierarchy entries
+and 25 conversations in `findConversation.Body`. The result folder ID
+matched the distinguished Inbox. Both used a bodyless Mail POST with a
+numeric `n` query parameter and included folder and message settings.
+The JSON response was labeled `application/x-javascript`. Parse it as data
+only. Neither the HAR nor a derived file is an application input.
+
+**First-run differences.** The December entry script reads saved
+`folderParams` and `messageParams` independently. It can omit either.
+It computes `X-Message-Count` from window height, clamped to 10 through
+25 on the Mail path, and can omit it without a height. The first guard
+required both settings and exactly 25. It rejected a live startup request
+before dispatch. The precise field that differed was not recorded.
+
+**Current behavior.** On a failed cookie probe that requires interaction,
+open the Mail entry page. Validate the main-frame request in place. Keep
+the action, method, origin, query, empty body and supplied preferences
+restricted. Never forward a redirect or a second startup read. Intercept
+the response before the page can consume it. Require a verified primary
+identity, successful hierarchy and matching Inbox result together.
+Do not treat the first page as a complete folder or reuse its cursor for
+a different view. Full conversation and item reads are unavailable in
+this mode. The independent service path still requires its own authorization.
 
 The adapter distinguishes startup HTTP 401, HTTP 440, a manual redirect,
 access denial and unsupported data. An untrusted local origin stops the

@@ -10,8 +10,9 @@ linking its test, observation or accepted ADR and updating the [tracker](tracker
   on an approved test account.
 - Which authorized integration can read mail without relaxing the browser
   boundary? [The interactive test](contracts/outlook-web.md#startup-authorization)
-  ended at startup with HTTP 401. Establish a supported authorization path
-  before requesting another login. A possible alternative is
+  reported HTTP 401 on the independent request. Test the revised browser
+  read under [ADR 0006](adr/0006-browser-inbox-previews.md). Inbox previews
+  alone do not establish full thread access. A possible alternative is
   [delegated Microsoft Graph access](https://learn.microsoft.com/en-us/graph/auth-v2-user)
   with [Mail.Read](https://learn.microsoft.com/en-us/graph/permissions-reference#mailread).
   This requires an approved app registration, consent and review of ADR 0001.

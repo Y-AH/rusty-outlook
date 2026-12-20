@@ -8,9 +8,9 @@ two Inbox rows in the terminal. Opening a thread preserves unread counts.
 The reader shows plain text and [blocks remote content](docs/adr/0003-remote-content.md).
 The default demo runs in memory. An opt-in SQLite demo supports restart.
 The experimental connection uses a dedicated Chromium profile. The latest
-[live check](docs/tracker.md#connection-check-on-2026-12-20) reached mailbox
-startup after interactive sign-in and reported HTTP 401. Real Inbox and
-thread access remain unverified.
+[live check](docs/tracker.md#connection-check-on-2026-12-20) stopped at the
+startup request check. The revised first-run behavior passed offline tests.
+Real Inbox and thread access remain unverified.
 
 ## Run locally
 
@@ -62,10 +62,16 @@ An HTTP 401 at this stage does not identify a problem with the sign-in method.
 Reproduce the error screen offline with
 `cargo run --locked --features desktop -- --demo unauthorized`.
 
-When connected, the native reader checks the primary account and
-folder identity before displaying the Inbox. Check the account shown below
-the list. Select a conversation to request its plain text. **Load more**
-requests another page. Times are UTC. Closing the reader retains browser
+The reader checks primary account and folder identity before displaying
+mail. Verify the account shown below the list.
+
+- **Inbox previews only** shows the initial Inbox page and folder counts.
+  Selecting a row shows its existing preview locally. **F5** refreshes the
+  page. Try this offline with `cargo run --locked --features desktop -- --demo previews`.
+- If independent reads are authorized, select a conversation to request
+  its plain text. **Load more** requests another page.
+
+Times are UTC. Closing the reader retains browser
 state for a possible restart. **Sign out locally** removes only Rusty
 Outlook's browser profile. With the reader closed, the equivalent command is
 

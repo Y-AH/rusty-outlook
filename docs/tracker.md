@@ -18,7 +18,7 @@ supports a status change. Keep live verification separate from local tests.
 | D01 | Native read-only demo | Tested offline | On 2026-12-16 the [GPUI reader](../crates/app/src/desktop.rs) launched under headless Mutter on Wayland. Checked keyboard navigation, scrolling, resize, retry and empty folders in a nested X11 display. |
 | D02 | Remote content blocked by default | Tested offline | On 2026-12-16 the gallery fixture showed a plain preview. The [desktop trace](operations/runbook.md#check-the-desktop-reader) showed no IPv4 or IPv6 sockets in the demo process. See [ADR 0003](adr/0003-remote-content.md). |
 | C01 | Dedicated Chromium profile and process | Tested locally | `025e66c`, `69efa6f` and `69f787f`. Private pipe, ownership, directory replacement, interrupted targets, restart and local removal have offline checks. |
-| C02 | Interactive sign-in | Startup refused | [2026-12-20 check](#connection-check-on-2026-12-20). Interactive return reached the isolated reader. The startup request reported HTTP 401. |
+| C02 | Interactive sign-in | Revised, pending retest | [2026-12-20 check](#connection-check-on-2026-12-20). The cookie probe reported HTTP 401. Initial request validation subsequently rejected the browser handoff. |
 | C03 | Primary mailbox and read operations | Tested offline | `d274456` and `d658ca4`. [Adapter fixtures](../crates/web/src/tests.rs) cover identity rejection, hierarchy and counts, both page shapes, nodes, sync state and item batches. |
 | C04 | Native provider and session lifecycle | Tested offline | `ec386e8` and `5d9f45f`. [Worker tests](../crates/app/src/live.rs) cover superseded replies, cancellation, stale results, expiry and denial. Authenticated restart and sign-out remain pending. |
 | S01 | Synthetic persistence | Tested offline | `7f62745` and `d658ca4`. [Store tests](../crates/store/src/tests.rs) cover migrations from v1 and v2, rollback, invalid checkpoints, replay, body representations and isolation. |
@@ -32,14 +32,26 @@ at `StartupData` and closed its browser. The live Outlook build was unknown.
 No verified identity, folder list, Inbox page or thread was obtained. No
 authenticated acceptance check passed. See the [static evidence and limits](contracts/outlook-web.md#startup-authorization).
 
-Offline, formatting, both Clippy configurations, 40 default and 45 desktop
+A later attempt used [ADR 0006](adr/0006-browser-inbox-previews.md). Its
+first request validator stopped before dispatch. It required two saved
+settings and 25 rows. The revised validator handles missing settings and
+window-dependent counts. The specific rejected field remains unknown.
+Test the revised browser startup with the account owner present. No live
+mailbox acceptance is claimed.
+
+Offline, formatting, both Clippy configurations, 44 default and 50 desktop
 workspace tests passed. The separate installed-Chrome check passed with
 the synthetic bootstrap, blocked startup POST, inert page, 401, successful
 reads, restart and cleanup. The terminal and GPUI demos ran. In nested
 Xwayland, inspected the simulated 401 screen, clicked **Retry demo** and
 verified the synthetic Inbox reopened. The trace showed no IPv4 or IPv6
-sockets or child launches by that demo. Synthetic storage migration,
-interruption, restart and account isolation passed separately.
+sockets or child launches by that demo. A second installed-browser test
+used loopback with fresh and saved settings. The adapter parsed the startup
+rows while the page script saw a rejected fetch. The same test checked a
+redirect, HTTP 401 and HTTP 403. In the GPUI preview demo, selection
+survived refresh and the trace showed no IPv4 or IPv6 sockets or child
+launches. Synthetic storage migration, interruption, restart and account
+isolation passed separately.
 
 ## Offline verification on 2026-12-16
 
@@ -72,7 +84,7 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 | Phase | Status | Next evidence required |
 |---|---|---|
 | 0. Foundation | In progress | Complete remaining static review and list any narrowly scoped live checks. |
-| 1. Connectivity | Blocked at mailbox authorization | Resolve startup authorization under ADRs 0001 and 0004 before real reads, server state checks, authenticated restart, expiry, denial and local sign-out. |
+| 1. Connectivity | Preview mode pending live check | Verify startup under ADR 0006 before real reads, server state checks, authenticated restart, expiry, denial and local sign-out. |
 | 2. Sync and storage | Synthetic checks passed | Real storage is gated. Confirm deletion semantics and live checkpoint behavior before extending the cache. |
 | 3. Native reader | Offline reader tested | Physical GNOME scaling, accessibility and live content remain to be checked. |
 | 4. Reading and attachments | In progress | Plain text and preview fallback work offline. Verify isolated rendering, inline resources, downloads and search. |
@@ -84,10 +96,11 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 
 ## Next verification
 
-1. Resolve the [authorization question](open-questions.md#session-and-account)
-   before repeating [the authorized account check](operations/runbook.md#check-the-experimental-connection).
-   Verify same-origin authorization, the primary Inbox, a thread, receipt
-   suppression, remote-content blocking and server unread state.
+1. With the owner present, repeat [the authorized account check](operations/runbook.md#check-the-experimental-connection).
+   Verify the primary identity, Inbox previews, manual refresh and the
+   two-minute identity recheck. Confirm unread state, receipt suppression
+   and tracking protection independently. Test thread loading only when
+   the session supports authorized standalone reads.
 2. Check browser resume, expiry, policy refusal and cleanup with a signed-in
    account. Continue to use synthetic mail for cache recovery tests.
 3. Request targeted evidence only where the remaining uncertainty affects a
