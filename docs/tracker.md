@@ -18,11 +18,28 @@ supports a status change. Keep live verification separate from local tests.
 | D01 | Native read-only demo | Tested offline | On 2026-12-16 the [GPUI reader](../crates/app/src/desktop.rs) launched under headless Mutter on Wayland. Checked keyboard navigation, scrolling, resize, retry and empty folders in a nested X11 display. |
 | D02 | Remote content blocked by default | Tested offline | On 2026-12-16 the gallery fixture showed a plain preview. The [desktop trace](operations/runbook.md#check-the-desktop-reader) showed no IPv4 or IPv6 sockets in the demo process. See [ADR 0003](adr/0003-remote-content.md). |
 | C01 | Dedicated Chromium profile and process | Tested locally | `025e66c`, `69efa6f` and `69f787f`. Private pipe, ownership, directory replacement, interrupted targets, restart and local removal have offline checks. |
-| C02 | Interactive sign-in | Historical prompt only | Before the interception changes, an empty profile returned HTTP 401 and reached Microsoft sign-in. The updated bootstrap, MFA and policy behavior await a dedicated session. |
+| C02 | Interactive sign-in | Startup refused | [2026-12-20 check](#connection-check-on-2026-12-20). Interactive return reached the isolated reader. The startup request reported HTTP 401. |
 | C03 | Primary mailbox and read operations | Tested offline | `d274456` and `d658ca4`. [Adapter fixtures](../crates/web/src/tests.rs) cover identity rejection, hierarchy and counts, both page shapes, nodes, sync state and item batches. |
 | C04 | Native provider and session lifecycle | Tested offline | `ec386e8` and `5d9f45f`. [Worker tests](../crates/app/src/live.rs) cover superseded replies, cancellation, stale results, expiry and denial. Authenticated restart and sign-out remain pending. |
 | S01 | Synthetic persistence | Tested offline | `7f62745` and `d658ca4`. [Store tests](../crates/store/src/tests.rs) cover migrations from v1 and v2, rollback, invalid checkpoints, replay, body representations and isolation. |
 | D03 | Reader navigation and recovery | Tested offline | `42c93ab` and `eff8873`. Both continuation styles, restart, responsive layouts, themes, Arabic and English, selection and scroll retention exercised under nested Xwayland. |
+
+## Connection check on 2026-12-20
+
+On Linux with Chrome 158.0.8127.88, the managed sign-in flow returned to
+Outlook. After the origin-preserving handoff the reader reported HTTP 401
+at `StartupData` and closed its browser. The live Outlook build was unknown.
+No verified identity, folder list, Inbox page or thread was obtained. No
+authenticated acceptance check passed. See the [static evidence and limits](contracts/outlook-web.md#startup-authorization).
+
+Offline, formatting, both Clippy configurations, 40 default and 45 desktop
+workspace tests passed. The separate installed-Chrome check passed with
+the synthetic bootstrap, blocked startup POST, inert page, 401, successful
+reads, restart and cleanup. The terminal and GPUI demos ran. In nested
+Xwayland, inspected the simulated 401 screen, clicked **Retry demo** and
+verified the synthetic Inbox reopened. The trace showed no IPv4 or IPv6
+sockets or child launches by that demo. Synthetic storage migration,
+interruption, restart and account isolation passed separately.
 
 ## Offline verification on 2026-12-16
 
@@ -55,7 +72,7 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 | Phase | Status | Next evidence required |
 |---|---|---|
 | 0. Foundation | In progress | Complete remaining static review and list any narrowly scoped live checks. |
-| 1. Connectivity | Implemented, awaiting live acceptance | Complete interactive sign-in, verify real reads and unchanged server state, then check authenticated restart, expiry, denial and local sign-out. |
+| 1. Connectivity | Blocked at mailbox authorization | Resolve startup authorization under ADRs 0001 and 0004 before real reads, server state checks, authenticated restart, expiry, denial and local sign-out. |
 | 2. Sync and storage | Synthetic checks passed | Real storage is gated. Confirm deletion semantics and live checkpoint behavior before extending the cache. |
 | 3. Native reader | Offline reader tested | Physical GNOME scaling, accessibility and live content remain to be checked. |
 | 4. Reading and attachments | In progress | Plain text and preview fallback work offline. Verify isolated rendering, inline resources, downloads and search. |
@@ -67,7 +84,8 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 
 ## Next verification
 
-1. Complete [the authorized account check](operations/runbook.md#check-the-experimental-connection).
+1. Resolve the [authorization question](open-questions.md#session-and-account)
+   before repeating [the authorized account check](operations/runbook.md#check-the-experimental-connection).
    Verify same-origin authorization, the primary Inbox, a thread, receipt
    suppression, remote-content blocking and server unread state.
 2. Check browser resume, expiry, policy refusal and cleanup with a signed-in

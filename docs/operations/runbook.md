@@ -85,6 +85,10 @@ account owner handles interactive sign-in. Stop on a policy refusal.
    anything from this client.
 2. Run `cargo run --locked --features desktop -- --connect`. Check that a
    separate Chromium window opens. Complete normal sign-in and MFA there.
+   Choose any supported method that Microsoft offers in that window.
+   For a [phone passkey](https://learn.microsoft.com/en-us/entra/identity/authentication/how-to-sign-in-passkey),
+   keep both devices nearby with Bluetooth enabled. Scan only the browser's
+   QR code using your phone. Never share the code or a screenshot.
    Leave it open. The browser should park on a Rusty Outlook notice. Stop
    if it opens an actual web mailbox, another tab or an unsupported policy
    prompt. Check the independent mailbox state before selecting a native
@@ -116,11 +120,23 @@ account owner handles interactive sign-in. Stop on a policy refusal.
    Relaunch only if authorized and confirm no previous mailbox appears
    before fresh verification.
 
-If Chromium closes, retry with **Sign in**. For a busy profile, close the
-owning app and inspect its status. Never delete an unexplained browser lock
-or attach to another browser. A rejected service read after sign-in can mean
-the account or build requires capabilities this adapter lacks. Record the
-phase, date, browser version, known client build and sanitized outcome only.
+### Diagnose a connection failure
+
+The reader closes its managed browser on connection failure. A disappearing
+window alone does not establish a browser crash. Read the native message or
+the fixed `Rusty Outlook ·` status in the launch terminal.
+
+| Stage or outcome | Action |
+|---|---|
+| Busy profile | Close the owning reader. Never delete an unexplained lock or attach to another browser. |
+| Unsupported login destination, Outlook page or additional window | Stop and review the permitted browser flow. Never disable the guard or override policy. |
+| Mailbox startup HTTP 401 | Stop. The service did not accept the reader's request. Review the [current evidence](../contracts/outlook-web.md#startup-authorization) before repeating sign-in. This error alone gives no reason to switch passkeys. |
+| Startup HTTP 440 or redirect | The session may have expired. Retry once if an approved session is available. |
+| Explicit access denial | Stop. Respect the account's policy. |
+| Unexpected startup or Inbox data, or identity mismatch | Keep the view empty. Investigate the relevant adapter stage using synthetic data. |
+
+Record only the phase, date, browser version, known client build and
+sanitized outcome.
 Separate a missing executable or profile lock, unsupported redirect, denied
 login, startup refusal, identity mismatch and request or response mismatch.
 If the UI cannot distinguish a phase, record it as unknown. Never collect
@@ -136,9 +152,11 @@ cargo test --locked -p outlook-web private_chrome_pipe_and_restart -- --ignored
 This optional check uses a temporary profile and an installed headless browser.
 The disposable test build disables host resolution and avoids a desktop
 keyring prompt. The visible live launch retains its normal credential store.
-It intercepts the Outlook document before dispatch and substitutes synthetic
-responses for startup, hierarchy counts, page, thread and item calls. It exercises the pipe, isolated
-world, response projection, restart and local cleanup. It does not establish live service authorization.
+It supplies a local bootstrap on the alternate Outlook origin, blocks the
+synthetic startup POST and checks the inert page. It exercises a synthetic
+401 and successful responses for all five reads, the pipe, isolated world,
+response projection, restart and local cleanup. Live authorization remains
+an independent check.
 
 ## Exercise synthetic storage
 
@@ -183,6 +201,7 @@ cargo run --locked --features desktop -- --demo network
 cargo run --locked --features desktop -- --demo offline
 cargo run --locked --features desktop -- --demo interrupted
 cargo run --locked --features desktop -- --demo expired
+cargo run --locked --features desktop -- --demo unauthorized
 cargo run --locked --features desktop -- --demo denied
 cargo run --locked --features desktop -- --demo partial
 cargo run --locked --features desktop -- --demo switch
@@ -191,7 +210,8 @@ cargo run --locked --features desktop -- --demo switch
 Switch folders during the slow refresh or press **Esc**. The previous
 response must not change the new selection. Network exhaustion, interruption
 and offline startup leave a readable snapshot. Expiry and denial clear the
-view. **Retry demo** restores the synthetic reader without any browser.
+view. Unauthorized simulates startup HTTP 401 before a snapshot is loaded.
+**Retry demo** restores the synthetic reader without any browser.
 Partial opens the failed reply. Switch starts with the second account.
 In-memory offline and interrupted modes use preloaded fixtures.
 

@@ -8,9 +8,14 @@ linking its test, observation or accepted ADR and updating the [tracker](tracker
 - Can the dedicated profile resume an authorized Outlook session after a
   restart and after expiry? Exercise interactive sign-in, refusal and sign-out
   on an approved test account.
-- Does the target build authorize same-origin browser fetches after sign-in?
-  An unauthenticated startup request returned HTTP 401. Verify the restricted
-  bootstrap finishes and the reduced request shapes work under account policy.
+- Which authorized integration can read mail without relaxing the browser
+  boundary? [The interactive test](contracts/outlook-web.md#startup-authorization)
+  ended at startup with HTTP 401. Establish a supported authorization path
+  before requesting another login. A possible alternative is
+  [delegated Microsoft Graph access](https://learn.microsoft.com/en-us/graph/auth-v2-user)
+  with [Mail.Read](https://learn.microsoft.com/en-us/graph/permissions-reference#mailread).
+  This requires an approved app registration, consent and review of ADR 0001.
+  It would use a different mail adapter. No such integration is enabled.
 - Do the directory and mailbox GUIDs in the [adapter](contracts/outlook-web.md)
   remain stable for cache purposes? Synthetic account and mailbox changes
   already invalidate the in-memory view. Aliases and delegated logons remain

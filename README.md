@@ -6,9 +6,11 @@ A native Outlook mail and calendar client for Linux, inspired by
 Explore a synthetic mailbox in a native three-pane reader or print its first
 two Inbox rows in the terminal. Opening a thread preserves unread counts.
 The reader shows plain text and [blocks remote content](docs/adr/0003-remote-content.md).
-The default demo runs in memory. An opt-in SQLite demo supports restart. An experimental connection uses a dedicated
-Chromium profile. The Microsoft sign-in page has been reached. Access to an
-authenticated mailbox and the effect of opening a live thread remain unverified.
+The default demo runs in memory. An opt-in SQLite demo supports restart.
+The experimental connection uses a dedicated Chromium profile. The latest
+[live check](docs/tracker.md#connection-check-on-2026-12-20) reached mailbox
+startup after interactive sign-in and reported HTTP 401. Real Inbox and
+thread access remain unverified.
 
 ## Run locally
 
@@ -55,7 +57,12 @@ cargo run --locked --features desktop -- --connect
 ```
 
 Complete Microsoft's prompts in the separate Chrome or Chromium window and
-keep that window open. The native reader checks the primary account and
+keep that window open. If mailbox startup fails, the reader closes its browser.
+An HTTP 401 at this stage does not identify a problem with the sign-in method.
+Reproduce the error screen offline with
+`cargo run --locked --features desktop -- --demo unauthorized`.
+
+When connected, the native reader checks the primary account and
 folder identity before displaying the Inbox. Check the account shown below
 the list. Select a conversation to request its plain text. **Load more**
 requests another page. Times are UTC. Closing the reader retains browser

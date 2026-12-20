@@ -43,6 +43,29 @@ There is no generic URL, receipt, read-state update, draft, delivery,
 attachment, meeting or mutation operation. Sign-in and rendering boundaries
 are defined in [ADR 0004](../adr/0004-chromium-read-session.md).
 
+## Startup authorization
+
+**Static review on 2026-12-20.** The public mail entry scripts from
+[October, 20261002003.15](https://res.public.onecdn.static.microsoft/owamail/hashed-v1/scripts/owa.mailindex.82cbbeb9.js)
+and [December, 20261207005.06](https://res.public.onecdn.static.microsoft/owamail/hashed-v1/scripts/owa.mailindex.008329d6.js)
+can add application authorization to `StartupData`. The December service
+code also contains a feature-gated rejection of missing authorization
+and startup handling for that case. These are conditional client paths.
+The active build, feature settings and reason for a live 401 are unknown.
+
+**Observed on 2026-12-20.** The restricted browser returned from interactive
+login to Outlook. The reader reported HTTP 401 on its own same-origin
+startup request even after preserving the bootstrap origin. This failed
+before identity verification or `FindConversation`. Browser cookies alone
+did not establish mailbox access in this test. The bootstrap's original
+request remained blocked, so its result is unknown.
+
+The adapter distinguishes startup HTTP 401, HTTP 440, a manual redirect,
+access denial and unsupported data. An untrusted local origin stops the
+request before fetch. An established session that loses authorization clears
+the mailbox. Never diagnose a passkey failure from a service status or copy
+the web client's credentials to implement a read.
+
 ## Reading the evidence
 
 **Observed** means a complete request or response was present in a capture.
