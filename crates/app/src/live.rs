@@ -904,12 +904,8 @@ pub fn description(state: State) -> &'static str {
                     "Startup blocked. Unsupported Inbox view settings."
                 }
             },
-            Error::StartupUnauthorized => {
-                "Outlook rejected the reader’s mailbox request (HTTP 401)."
-            }
-            Error::StartupExpired => {
-                "Outlook reported an expired session during startup (HTTP 440)."
-            }
+            Error::StartupUnauthorized => "Outlook declined access to this mailbox.",
+            Error::StartupExpired => "The Outlook session expired. Sign in again.",
             Error::StartupRedirect => "Outlook redirected the mailbox startup request.",
             Error::InboxUnauthorized => {
                 "Outlook accepted startup but did not authorize the Inbox check."

@@ -70,14 +70,12 @@ pub fn run(config: Option<Config>) -> ExitCode {
         match instance::Instance::claim() {
             Ok(Some(primary)) => Some(primary),
             Ok(None) => return ExitCode::SUCCESS,
-            Err(_) => {
-                eprintln!("Could not open the Outlook activation socket in XDG_RUNTIME_DIR.");
-                return ExitCode::FAILURE;
-            }
+            Err(_) => None,
         }
     } else {
         None
     };
+    let activation_failed = config.is_none() && instance.is_none();
     let shutdown = Arc::new(AtomicBool::new(false));
     for signal in [SIGINT, SIGTERM] {
         let _ = signal_hook::flag::register(signal, shutdown.clone());
@@ -145,6 +143,8 @@ pub fn run(config: Option<Config>) -> ExitCode {
                     model: Model::default(),
                     config,
                     positions: HashMap::new(),
+                    activation_failed,
+                    confirm_sign_out: false,
                     signing_out: false,
                     worker: None,
                     focus,
@@ -153,7 +153,7 @@ pub fn run(config: Option<Config>) -> ExitCode {
                     body_scroll: ScrollHandle::new(),
                 };
                 reader.connect(cx);
-                if config.is_none() {
+                if config.is_none() && !activation_failed {
                     reader.start_refresh(cx);
                 }
                 reader
@@ -207,6 +207,8 @@ struct Reader {
     compact: bool,
     drawer: bool,
     folder_scroll: ScrollHandle,
+    activation_failed: bool,
+    confirm_sign_out: bool,
     signing_out: bool,
     config: Option<Config>,
     positions: HashMap<FolderId, Position>,
@@ -249,7 +251,25 @@ impl Reader {
         .detach();
     }
 
+    fn needs_sign_in(&self) -> bool {
+        matches!(
+            self.model.state,
+            Some(
+                State::SignedOut
+                    | State::Failed(
+                        outlook_web::Error::InteractionRequired
+                            | outlook_web::Error::Expired
+                            | outlook_web::Error::StartupExpired
+                    )
+            )
+        )
+    }
+
     fn connect(&mut self, cx: &mut Context<Self>) {
+        if self.activation_failed {
+            self.model.status = "Could not reach the desktop session. Close any other Rusty Outlook window and reopen the app.";
+            return;
+        }
         if self.signing_out {
             return;
         }
@@ -269,17 +289,7 @@ impl Reader {
         self.batch.clear();
         self.search = None;
         self.folder_scroll = ScrollHandle::new();
-        let interactive = matches!(
-            self.model.state,
-            Some(
-                State::SignedOut
-                    | State::Failed(
-                        outlook_web::Error::InteractionRequired
-                            | outlook_web::Error::Expired
-                            | outlook_web::Error::StartupExpired
-                    )
-            )
-        );
+        let interactive = self.needs_sign_in();
         self.model.reset(State::AwaitingInteraction);
         self.selected = None;
         self.list_scroll = UniformListScrollHandle::new();
@@ -383,12 +393,16 @@ impl Reader {
             return;
         }
         self.account_menu = false;
+        self.confirm_sign_out = false;
         self.signing_out = true;
         self.model.reset(State::SignedOut);
         self.selected = None;
         self.positions.clear();
         self.batch.clear();
+        self.move_menu = None;
         self.search = None;
+        self.auto_read = false;
+        self.auto_read_request = None;
         self.folder_scroll = ScrollHandle::new();
         let worker = self.worker.take();
         let cleanup = cx.background_spawn(async move {
@@ -745,7 +759,15 @@ impl Reader {
         let folders = self.mail().folder_tree().into_iter().map(|(index, depth)| {
             let folder = &self.mail().folders()[index];
             let active = folder.id == self.folder().id;
-            let path = match folder.id.as_str() {
+            let icon_role = match self.model.mode.roles.get(&folder.id) {
+                Some(outlook_web::FolderRole::Inbox) => "inbox",
+                Some(outlook_web::FolderRole::Sent) => "sent",
+                Some(outlook_web::FolderRole::Archive) => "archive",
+                Some(outlook_web::FolderRole::Deleted) => "deleted",
+                _ if self.config.is_some() => folder.id.as_str(),
+                _ => "",
+            };
+            let path = match icon_role {
                 "inbox" => "M3 13 6 5h12l3 8v6H3z M3 13h5l2 3h4l2-3h5",
                 "sent" => "M3 4 22 12 3 20l2-8z M5 12h17",
                 "archive" => "M3 4h18v4H3z M5 8v12h14V8 M10 12h4",
@@ -1044,6 +1066,21 @@ impl Render for Reader {
             )
             .child(self.titlebar(window, cx))
             .when(self.account_menu, |d| {
+                if self.confirm_sign_out {
+                    return d.child(
+                        line().min_h_12().px_5().gap_4().bg(rgb(self.colors.sidebar))
+                            .child(div().flex_1().child("Remove this device’s Outlook sign-in? You’ll need to sign in again."))
+                            .child(div().id("cancel-sign-out").cursor_pointer()
+                                .child("Cancel")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.confirm_sign_out = false;
+                                    cx.notify();
+                                })))
+                            .child(div().id("confirm-sign-out").cursor_pointer()
+                                .text_color(rgb(self.colors.blue)).child("Sign out")
+                                .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))))
+                    );
+                }
                 d.child(
                     line()
                         .h_12()
@@ -1077,8 +1114,11 @@ impl Render for Reader {
                                 .id("sign-out")
                                 .cursor_pointer()
                                 .text_color(rgb(self.colors.blue))
-                                .child("Sign out locally")
-                                .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
+                                .child("Sign out locally…")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.confirm_sign_out = true;
+                                    cx.notify();
+                                })),
                         ),
                 )
             })
@@ -1112,7 +1152,9 @@ impl Render for Reader {
                         .px_6()
                         .gap_5()
                         .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
-                            if unauthorized {
+                            if self.activation_failed {
+                                "Rusty Outlook couldn’t open"
+                            } else if unauthorized {
                                 "Mailbox access unavailable"
                             } else if self.config.is_some() {
                                 "Synthetic mailbox"
@@ -1158,12 +1200,12 @@ impl Render for Reader {
                                 if self.config.is_some() {
                                     "Simulated startup failure. No browser was opened."
                                 } else {
-                                    "The reader closed the sign-in window. No mailbox was verified."
+                                    "The sign-in window closed before Outlook verified the mailbox."
                                 },
                             ))
                         })
                         .when(
-                            !self.signing_out && state != State::AwaitingInteraction,
+                            !self.activation_failed && !self.signing_out && state != State::AwaitingInteraction,
                             |d| {
                                 d.child(
                                     line()
@@ -1176,7 +1218,7 @@ impl Render for Reader {
                                         .py_2()
                                         .child(if self.config.is_some() {
                                             "Retry demo"
-                                        } else if unauthorized {
+                                        } else if !self.needs_sign_in() {
                                             "Retry connection"
                                         } else {
                                             "Sign in"
@@ -1242,6 +1284,7 @@ impl Render for Reader {
                                     .text_color(rgb(self.colors.blue))
                                     .child("Account")
                                     .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_sign_out = false;
                                         this.account_menu = !this.account_menu;
                                         cx.notify();
                                     })),

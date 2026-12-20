@@ -84,6 +84,16 @@ impl Drop for Instance {
 mod tests {
     use super::*;
     #[test]
+    fn public_runtime_directory_is_rejected_before_creating_files() {
+        let dir = tempfile::tempdir().unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            matches!(Instance::bind(dir.path()), Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+    #[test]
     fn a_second_launch_activates_and_a_stale_socket_does_not_block_restart() {
         let dir = tempfile::tempdir().unwrap();
         use std::os::unix::fs::PermissionsExt;

@@ -96,10 +96,15 @@ and screenshots. Only the account owner handles Microsoft prompts.
    and blocked tracking content independently. Test writes separately.
 4. Close the window and verify the owned browser exits. Reopen and check
    whether the browser session survived. Do not force persistence.
-5. Test **Account** → **Sign out locally** only when removal is intended.
+5. Test **Account** → **Sign out locally…** and cancel to retain sign-in.
+   Confirm **Sign out** only when removal is intended.
    With the app closed, `rusty-outlook --sign-out` also removes its profile.
 
 ### Diagnose a connection failure
+
+If the application cannot reach the desktop session, check for another
+running copy and a private XDG_RUNTIME_DIR. The app never starts the
+mailbox worker when the single-instance check fails.
 
 Check the fixed stage messages without collecting raw browser traffic.
 Distinguish an interactive MFA prompt from a bootstrap timeout, a denied
