@@ -134,6 +134,14 @@ The reader closes its managed browser on connection failure. A disappearing
 window alone does not establish a browser crash. Read the native message or
 the fixed `Rusty Outlook ·` status in the launch terminal.
 
+On connection, `Inbox previews only` identifies the bundled startup page.
+`Independent Inbox read` confirms a separate conversation list request.
+Neither confirms that a thread body was retrieved. The reader reports a
+completed manual refresh and the first successful automatic identity check
+in each live session. The latter runs after two minutes without another
+successful request. Earlier builds printed only `Connected · Read only`.
+Use these fixed messages to identify the path without capturing live mail.
+
 | Stage or outcome | Action |
 |---|---|
 | Busy profile | Close the owning reader. Never delete an unexplained lock or attach to another browser. |

@@ -82,7 +82,7 @@ impl Worker {
         let join = thread::spawn(move || {
             if let Err(error) = run(config, &stop, incoming, &updates) {
                 if config.is_none() && !stop.stop.load(Ordering::Acquire) {
-                    report(State::Failed(error));
+                    report(description(State::Failed(error)));
                 }
                 let _ = updates.send_blocking(Update::Failed(error));
             }
@@ -323,7 +323,6 @@ fn run(
         )
     } else {
         let (session, mut inbox) = Session::connect(cancel.stop.clone())?;
-        report(State::Connected);
         inbox.mail.synced_at = Some(SystemTime::now());
         (
             Source::Browser(Box::new(session)),
@@ -349,8 +348,12 @@ fn run(
     if snapshot(0, &mail, status).is_err() {
         return Ok(());
     }
+    if config.is_none() && !cancel.stop.load(Ordering::Acquire) {
+        report(connection_description(previews_only));
+    }
     let mut checked = Instant::now();
     let mut verified = checked;
+    let mut confirmed_recheck = false;
     while !cancel.stop.load(Ordering::Acquire) {
         let request = match commands.recv_timeout(Duration::from_millis(100)) {
             Ok(request) => request,
@@ -364,6 +367,10 @@ fn run(
                     if verified.elapsed() >= Duration::from_secs(120) {
                         session.verify()?;
                         verified = Instant::now();
+                        if !confirmed_recheck && !cancel.stop.load(Ordering::Acquire) {
+                            report("Automatic mailbox identity check passed");
+                            confirmed_recheck = true;
+                        }
                     }
                 }
                 continue;
@@ -423,6 +430,12 @@ fn run(
             mail = candidate;
             if snapshot(id, &mail, status).is_err() {
                 return Ok(());
+            }
+            if config.is_none()
+                && matches!(request.action, Action::Refresh(_))
+                && cancel.current(id)
+            {
+                report("Mailbox refresh completed");
             }
             break;
         }
@@ -489,13 +502,17 @@ impl Model {
 
 // Only fixed, human-readable states go to the terminal. No browser
 // errors, URLs, account strings or mailbox contents belong in diagnostics.
-fn report(state: State) {
+fn connection_description(previews_only: bool) -> &'static str {
+    if previews_only {
+        "Connected · Read only · Inbox previews only"
+    } else {
+        "Connected · Read only · Independent Inbox read"
+    }
+}
+
+fn report(message: &'static str) {
     use std::io::Write;
-    let _ = writeln!(
-        std::io::stdout().lock(),
-        "Rusty Outlook · {}",
-        description(state)
-    );
+    let _ = writeln!(std::io::stdout().lock(), "Rusty Outlook · {message}");
 }
 
 pub fn description(state: State) -> &'static str {
@@ -608,6 +625,17 @@ mod tests {
         );
         assert!(model.mail.is_none());
         assert!(model.address.is_empty());
+    }
+
+    #[test]
+    fn connection_message_distinguishes_the_two_inbox_paths() {
+        for (scenario, expected) in [
+            ("previews", "Connected · Read only · Inbox previews only"),
+            ("", "Connected · Read only · Independent Inbox read"),
+        ] {
+            let (_worker, _updates, model) = start(scenario);
+            assert_eq!(connection_description(model.previews_only), expected);
+        }
     }
 
     #[test]
