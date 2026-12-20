@@ -265,6 +265,9 @@ impl Reader {
     }
 
     fn request(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.model.previews_only && !matches!(action, Action::Refresh(_)) {
+            return;
+        }
         if self.model.pending.as_ref() == Some(&action) {
             return;
         }
@@ -296,6 +299,9 @@ impl Reader {
     }
 
     fn select_folder(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.model.previews_only {
+            return;
+        }
         self.drawer = false;
         cx.notify();
         let Some(folder) = self.mail().folders().get(index) else {
@@ -480,13 +486,18 @@ impl Reader {
                 .gap_3()
                 .rounded_md()
                 .ml(px(depth.min(4) as f32 * 14.))
-                .cursor_pointer()
+                .when(!self.model.previews_only, |d| d.cursor_pointer())
                 .when(active, |d| {
                     d.bg(rgb(self.colors.wash))
                         .text_color(rgb(self.colors.blue))
                         .font_weight(FontWeight::SEMIBOLD)
                 })
-                .when(!active, |d| d.hover(move |s| s.bg(rgb(hover))))
+                .when(!active && !self.model.previews_only, |d| {
+                    d.hover(move |s| s.bg(rgb(hover)))
+                })
+                .when(!active && self.model.previews_only, |d| {
+                    d.text_color(rgb(self.colors.muted))
+                })
                 .child(icon(
                     path,
                     if active {
@@ -532,7 +543,11 @@ impl Reader {
                     .text_sm()
                     .text_color(rgb(self.colors.muted))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Folders"),
+                    .child(if self.model.previews_only {
+                        "Folder counts"
+                    } else {
+                        "Folders"
+                    }),
             )
             .child(
                 div()
@@ -665,22 +680,25 @@ impl Reader {
                     "This folder is empty"
                 }))
             })
-            .when(count > 0 && self.mail().next_page().is_some(), |d| {
-                d.child(
-                    line()
-                        .id("more")
-                        .h_10()
-                        .justify_center()
-                        .text_color(rgb(self.colors.blue))
-                        .cursor_pointer()
-                        .child(if self.model.pending == Some(Action::More) {
-                            "Loading…"
-                        } else {
-                            "Load more"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.more(cx))),
-                )
-            })
+            .when(
+                count > 0 && !self.model.previews_only && self.mail().next_page().is_some(),
+                |d| {
+                    d.child(
+                        line()
+                            .id("more")
+                            .h_10()
+                            .justify_center()
+                            .text_color(rgb(self.colors.blue))
+                            .cursor_pointer()
+                            .child(if self.model.pending == Some(Action::More) {
+                                "Loading…"
+                            } else {
+                                "Load more"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.more(cx))),
+                    )
+                },
+            )
     }
 
     fn message(&self, item: &Item) -> Div {
@@ -728,8 +746,50 @@ impl Reader {
 
     fn reading_pane(&self, cx: &mut Context<Self>) -> Div {
         let Some(row) = self.selected.and_then(|i| self.folder().rows().get(i)) else {
-            return self.empty("Select a conversation");
+            return self.empty(if self.model.previews_only {
+                "Select an Inbox preview"
+            } else {
+                "Select a conversation"
+            });
         };
+        if self.model.previews_only {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    self.header()
+                        .px_6()
+                        .child(div().truncate().child(row.subject.clone()))
+                        .child(self.detail("Preview only".into())),
+                )
+                .child(
+                    div()
+                        .id("preview")
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.body_scroll)
+                        .px_6()
+                        .py_5()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(row.sender.clone()),
+                        )
+                        .child(if row.preview.is_empty() {
+                            "No preview available.".to_owned()
+                        } else {
+                            row.preview.clone()
+                        })
+                        .child(self.detail(
+                            "Only the initial Inbox page is available in this session.".into(),
+                        )),
+                );
+        }
         let Some(thread) = self.mail().thread(&row.id) else {
             return self.empty(if self.model.pending.is_some() {
                 "Loading conversation…"

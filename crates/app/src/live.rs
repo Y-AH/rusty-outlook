@@ -38,6 +38,7 @@ pub enum Update {
         mail: Box<Mailbox>,
         address: String,
         status: &'static str,
+        previews_only: bool,
     },
     Stale(u64, &'static str),
     Failed(Error),
@@ -126,6 +127,13 @@ enum Source {
 }
 
 impl Source {
+    fn previews_only(&self) -> bool {
+        match self {
+            Self::Browser(session) => session.previews_only(),
+            Self::Synthetic(provider) => provider.config.scenario == Scenario::Previews,
+        }
+    }
+
     fn page(&mut self, folder: &FolderId, position: &Position) -> Result<Page, Error> {
         match self {
             Self::Browser(session) => session.page(folder, position),
@@ -183,6 +191,18 @@ impl Source {
         request: &Request,
         cancel: &Cancellation,
     ) -> Result<&'static str, Error> {
+        if self.previews_only() {
+            if !matches!(request.action, Action::Refresh(_))
+                || !mail.active_folder().is_some_and(|f| f.id == request.folder)
+            {
+                return Err(Error::Protocol);
+            }
+            if let Self::Browser(session) = self {
+                *mail = session.refresh_previews()?;
+            }
+            mail.synced_at = Some(SystemTime::now());
+            return Ok("Inbox previews only");
+        }
         if !mail.select_folder(&request.folder) {
             return Err(Error::Identity);
         }
@@ -312,12 +332,18 @@ fn run(
             "Connected",
         )
     };
+    let previews_only = source.previews_only();
     let snapshot = |serial, mail: &Mailbox, status| {
         updates.send_blocking(Update::Snapshot {
             serial,
             mail: Box::new(mail.clone()),
             address: address.clone(),
-            status,
+            status: if previews_only {
+                "Inbox previews only"
+            } else {
+                status
+            },
+            previews_only,
         })
     };
     if snapshot(0, &mail, status).is_err() {
@@ -361,6 +387,8 @@ fn run(
                 _ => source.apply(&mut candidate, &request, cancel),
             };
             let status = match result {
+                // A failed navigation invalidates the parked browser context.
+                Err(e) if previews_only => return Err(e),
                 Err(Error::Offline) if scenario != Some(Scenario::Offline) && attempt < 2 => {
                     if !cancel.pause(id, 10 << attempt) {
                         break;
@@ -411,6 +439,7 @@ pub struct Model {
     pub serial: u64,
     pub pending: Option<Action>,
     pub status: &'static str,
+    pub previews_only: bool,
 }
 
 impl Model {
@@ -440,10 +469,12 @@ impl Model {
                 mail,
                 address,
                 status,
+                previews_only,
             } if self.serial == serial => {
                 self.mail = Some(*mail);
                 self.address = address;
                 self.status = status;
+                self.previews_only = previews_only;
                 self.pending = None;
                 self.state = Some(State::Connected);
             }
@@ -572,10 +603,28 @@ mod tests {
                 mail: Box::new(demo::mailbox(false)),
                 address: "stale".into(),
                 status: "late",
+                previews_only: false,
             },
         );
         assert!(model.mail.is_none());
         assert!(model.address.is_empty());
+    }
+
+    #[test]
+    fn preview_only_refresh_keeps_the_inbox_and_clears_capability_on_logout() {
+        let (worker, updates, mut model) = start("previews");
+        assert!(model.previews_only);
+        let folder: FolderId = "inbox".parse().unwrap();
+        model.serial = worker.request(folder.clone(), Action::Refresh(None));
+        model.apply(0, updates.recv_blocking().unwrap());
+        assert!(model.previews_only);
+        assert_eq!(
+            model.mail.as_ref().unwrap().active_folder().unwrap().id,
+            folder
+        );
+        model.reset(State::SignedOut);
+        assert!(!model.previews_only);
+        assert!(model.mail.is_none());
     }
 
     #[test]
