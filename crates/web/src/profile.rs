@@ -10,7 +10,7 @@ use crate::{Error, Result};
 /// The directory lock is held until the child exits, including during cleanup.
 /// Refuse to adopt an arbitrary existing Chromium profile.
 pub(super) struct Profile {
-    _lock: File,
+    lock: File,
     directory: File,
     pub path: PathBuf,
 }
@@ -51,7 +51,7 @@ impl Profile {
         }
         let directory = File::open(&path).map_err(|_| Error::Profile)?;
         Ok(Self {
-            _lock: lock,
+            lock,
             directory,
             path,
         })
@@ -81,7 +81,15 @@ impl Profile {
 
     pub fn remove(self) -> Result<()> {
         self.ensure_idle()?;
-        fs::remove_dir_all(self.path).map_err(|_| Error::Profile)
+        fs::remove_dir_all(&self.path).map_err(|_| Error::Profile)
+    }
+}
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        // A concurrent fork can briefly retain a duplicate until exec.
+        // Release our directory lock explicitly after the owned child exits.
+        let _ = self.lock.unlock();
     }
 }
 
@@ -114,8 +122,10 @@ mod tests {
         let marker = first.path.join("synthetic");
         fs::write(&marker, "test").unwrap();
         assert!(Profile::at(&root).is_err());
+        let duplicate = first.lock.try_clone().unwrap();
         drop(first);
         let resumed = Profile::at(&root).unwrap();
+        drop(duplicate);
         assert!(marker.exists());
         let lock = resumed.path.join("SingletonLock");
         symlink("host-123", &lock).unwrap();
