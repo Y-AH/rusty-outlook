@@ -8,9 +8,11 @@ linking its test, observation or accepted ADR and updating the [tracker](tracker
 - Can the dedicated profile resume an authorized Outlook session after a
   restart and after expiry? Exercise interactive sign-in, refusal and sign-out
   on an approved test account.
-- Can the browser authorize independent list and thread reads? The
+- Which independent reads can the browser authorize? The
   [verified Inbox](tracker.md#connection-check-on-2026-12-20) used the
-  [bundled page](adr/0006-browser-inbox-previews.md). Check each
+  [bundled page](adr/0006-browser-inbox-previews.md). The first independent
+  [thread read](contracts/outlook-web.md#independent-read-checks-on-2026-12-20)
+  returned HTTP 401 with the original identity still verified. Check each remaining
   [independent read](adr/0007-independent-read-checks.md) separately on a
   controlled account. A possible alternative is
   [delegated Microsoft Graph access](https://learn.microsoft.com/en-us/graph/auth-v2-user)

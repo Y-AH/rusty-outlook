@@ -29,6 +29,11 @@ Read    Lunch plans
    message should remain visible and the missing reply should appear once.
 5. Open **An evening at the gallery**. Expect **Preview only** with no HTML
    or image. Select Deleted Items to check the empty state. Close with **Ctrl+W**.
+6. Run the desktop demo with `--demo previews`. Check **Lunch plans** and
+   **Workshop notes**. Their multiline excerpts should occupy one line each
+   in the list, with intact subjects and paragraph breaks in the pane.
+   Press **End** and shrink the window. The selected row stays visible and
+   the train subject wraps in the pane. Maximize and check the wider Inbox.
 
 For a Linux network check, run the following immediately after the desktop
 build above, then repeat the steps. The command traces the executable, so

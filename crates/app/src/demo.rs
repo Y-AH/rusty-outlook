@@ -56,7 +56,7 @@ fn lunch() -> Conversation {
         "Lunch plans",
         (10, 15),
         (0, 2),
-        "The terrace is open again. Shall we meet there?",
+        "The terrace is open again.\r\n\r\nShall we meet there?",
     )
 }
 
@@ -185,12 +185,12 @@ fn load_pages(mail: &mut Mailbox) {
         "Workshop notes",
         (8, 24),
         (1, 1),
-        "Two more people signed up for Saturday.",
+        "Two more people signed up for Saturday.\n\nCould you bring a couple of extra sketchbooks?\n\nThanks,\nTheo",
     );
     let travel = row(
         "train",
         "Lena Fischer",
-        "Train times",
+        "Train times for Saturday’s workshop and where to meet before we leave",
         (7, 30),
         (0, 0),
         "The earlier train gets us there before the doors open.",

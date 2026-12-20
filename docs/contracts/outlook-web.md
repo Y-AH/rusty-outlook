@@ -131,6 +131,14 @@ is terminal. Guarded sessions check the distinguished Inbox ID as well as
 the primary account and mailbox on every recheck. The [adapter tests](../../crates/web/src/tests.rs)
 simulate independent successes, refusals and account changes.
 
+**Live restart at `3602f00`.** The same managed profile reached the bundled
+Inbox again. The first explicit GetConversationItems returned HTTP 401.
+The [service](../../crates/web/src/lib.rs) marks this operation unavailable
+only on that status and verified the original identity before retaining
+previews. The automatic identity check also passed. The response does
+not identify the missing authorization or establish any GetItem or
+FindConversation result. Do not repeat the refused request.
+
 ## Reading the evidence
 
 **Observed** means a complete request or response was present in a capture.

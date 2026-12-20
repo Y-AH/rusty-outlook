@@ -98,6 +98,26 @@ impl Reader {
             )
     }
 
+    fn reading_header(&self, row: &Conversation, label: String) -> Div {
+        self.header()
+            .h_auto()
+            .min_h_16()
+            .px_6()
+            .py_2()
+            .child(
+                div()
+                    .id("subject")
+                    .flex_1()
+                    .min_w_0()
+                    .max_h(px(104.))
+                    .overflow_y_scroll()
+                    .line_height(px(26.))
+                    .when(rtl(&row.subject), |d| d.text_right())
+                    .child(single_line(&row.subject)),
+            )
+            .child(self.detail(label))
+    }
+
     fn preview(&self, row: &Conversation, cx: &mut Context<Self>) -> Div {
         let pending = self.model.pending == Some(Action::Thread(row.id.clone()));
         let denied = self.model.mode.access.threads == Access::Unavailable;
@@ -107,12 +127,7 @@ impl Reader {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(
-                self.header()
-                    .px_6()
-                    .child(div().truncate().child(row.subject.clone()))
-                    .child(self.detail("Preview only".into())),
-            )
+            .child(self.reading_header(row, "Preview only".into()))
             .child(
                 div()
                     .id("preview")
@@ -125,7 +140,7 @@ impl Reader {
                     .flex_col()
                     .gap_4()
                     .child(
-                        line().gap_3().child(avatar(&row.sender)).child(
+                        line().flex_shrink_0().gap_3().child(avatar(&row.sender)).child(
                             div()
                                 .flex_1()
                                 .min_w_0()
@@ -139,12 +154,13 @@ impl Reader {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .line_height(px(23.))
                             .when(rtl(&row.preview), |d| d.text_right())
                             .child(if row.preview.trim().is_empty() {
                                 "No preview available.".to_owned()
                             } else {
-                                row.preview.clone()
+                                row.preview.replace("\r\n", "\n").replace('\r', "\n")
                             }),
                     )
                     .when(row.has_attachments, |d| {
@@ -152,13 +168,16 @@ impl Reader {
                     })
                     .child(
                         div()
+                            .flex_shrink_0()
                             .border_t_1()
                             .border_color(rgb(self.colors.border))
                             .pt_4()
                             .child(
                                 self.detail(
-                                    if denied {
-                                        "Full conversations are unavailable in this session."
+                                    if denied && self.config.is_some() {
+                                        "Simulated refusal. Only the preview is available."
+                                    } else if denied {
+                                        "Outlook didn’t authorize full conversations. This preview may end mid-sentence."
                                     } else if pending {
                                         "Loading conversation…"
                                     } else if self.model.mode.startup_page {
@@ -172,7 +191,7 @@ impl Reader {
                     )
                     .when(!pending && !denied, |d| {
                         d.child(
-                            line().child(
+                            line().flex_shrink_0().child(
                                 div()
                                     .id("open-thread")
                                     .cursor_pointer()
@@ -213,12 +232,7 @@ impl Reader {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(
-                self.header()
-                    .px_6()
-                    .child(div().truncate().child(row.subject.clone()))
-                    .child(self.detail(label)),
-            )
+            .child(self.reading_header(row, label))
             .when(
                 thread.items().iter().any(|i| i.alternate_text().is_some()),
                 |d| {

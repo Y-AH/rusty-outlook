@@ -75,6 +75,15 @@ pub fn run(config: Option<Config>) -> ExitCode {
             cx.new(|cx| {
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
+                cx.observe_window_bounds(window, |reader: &mut Reader, _, cx| {
+                    if let Some(index) = reader.selected {
+                        reader
+                            .list_scroll
+                            .scroll_to_item(index, ScrollStrategy::Nearest);
+                        cx.notify();
+                    }
+                })
+                .detach();
 
                 let mut reader = Reader {
                     colors: if matches!(
@@ -541,7 +550,9 @@ impl Reader {
         div()
             .flex()
             .flex_col()
-            .w(px(198.))
+            .w(gpui::relative(0.15))
+            .min_w(px(198.))
+            .max_w(px(280.))
             .flex_shrink_0()
             .bg(rgb(self.colors.sidebar))
             .border_r_1()
@@ -608,22 +619,31 @@ impl Reader {
                     .border_color(rgb(self.colors.border))
                     .child(
                         line()
+                            .flex_shrink_0()
                             .gap_2()
                             .when(unread, |d| {
-                                d.child(div().size_2().rounded_full().bg(rgb(self.colors.blue)))
+                                d.child(
+                                    div()
+                                        .size_2()
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(rgb(self.colors.blue)),
+                                )
                             })
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .truncate()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(row.sender.clone()),
+                                    .child(single_line(&row.sender)),
                             )
                             .when(row.has_attachments, |d| {
-                                d.child(icon(clip, self.colors.muted).size_4())
+                                d.child(icon(clip, self.colors.muted).size_4().flex_shrink_0())
                             })
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .text_xs()
                                     .text_color(rgb(if unread {
                                         self.colors.blue
@@ -635,19 +655,21 @@ impl Reader {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .truncate()
                             .when(unread, |d| {
                                 d.font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(self.colors.blue))
                             })
-                            .child(row.subject.clone()),
+                            .child(single_line(&row.subject)),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .truncate()
                             .text_sm()
                             .text_color(rgb(self.colors.muted))
-                            .child(row.preview.clone()),
+                            .child(single_line(&row.preview)),
                     ),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.select_row(index, cx)))
@@ -670,7 +692,10 @@ impl Reader {
         div()
             .flex()
             .flex_col()
-            .w(px(if self.compact { 275. } else { 322. }))
+            .when(self.compact, |d| d.w(px(275.)))
+            .when(!self.compact, |d| {
+                d.w(gpui::relative(0.27)).min_w(px(322.)).max_w(px(540.))
+            })
             .flex_shrink_0()
             .border_r_1()
             .border_color(rgb(self.colors.border))
@@ -1018,6 +1043,19 @@ fn rtl(text: &str) -> bool {
     unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl
 }
 
+// GPUI's truncate() still lays out explicit line breaks. Keep each field on
+// one line in the fixed-height list, leaving the original excerpt intact.
+fn single_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    line
+}
+
 fn folder_name(folder: &Folder) -> String {
     folder
         .name
@@ -1114,4 +1152,19 @@ fn avatar(sender: &str) -> Div {
         .text_sm()
         .font_weight(FontWeight::SEMIBOLD)
         .child(initials)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_fields_fit_one_line_without_losing_words_or_direction_marks() {
+        assert_eq!(
+            single_line("  Hello,\r\n\r\n\tمرحبا\u{200f}\u{2028}Studio\u{2029}2\n"),
+            "Hello, مرحبا\u{200f} Studio 2"
+        );
+        assert_eq!(single_line(" \t\n\r\n"), "");
+        assert_eq!(single_line("One line"), "One line");
+    }
 }

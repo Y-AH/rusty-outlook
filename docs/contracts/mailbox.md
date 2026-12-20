@@ -18,6 +18,11 @@ An entire folder's badge is a separate value from an individual row.
 
 ## In-memory reader
 
+Each list row reserves one line each for sender, subject and preview.
+Collapse whitespace for these lines and ellipsize horizontal overflow.
+In the reading pane, wrap the subject and preserve preview paragraphs.
+The server may provide only part of a message even when every line fits.
+
 The [mailbox](../../crates/core/src/mailbox.rs) keeps one unfiltered list per
 folder in provider order. Each request belongs to an account, mailbox, folder,
 selection generation and page position. Switching away and back invalidates
@@ -80,8 +85,10 @@ queued work and late replies. A new worker also changes the session generation.
 Folder switches cancel pending work. Escape cancels publication and retries.
 Closing a worker interrupts the Chromium pipe. A running browser call may
 finish before the next command. Only transient reads are retried, up to two
-times after 250 and 500 ms. A connection failure, authorization refusal,
-expiry or failed identity check clears the live view. A temporary offline
+times after 250 and 500 ms. A first HTTP 401 on an unverified optional read
+disables that operation and requires a successful identity recheck. Explicit
+denial, loss of verified access, expiry or failed identity check clears the
+live view. A temporary offline
 read keeps the previous view marked stale until the next identity check.
 Manual refresh rebuilds the loaded prefix in at most eight pages and
 refreshes an already opened conversation if still present. Selection follows

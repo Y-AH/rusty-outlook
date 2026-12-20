@@ -19,12 +19,13 @@ supports a status change. Keep live verification separate from local tests.
 | D02 | Remote content blocked by default | Tested offline | On 2026-12-16 the gallery fixture showed a plain preview. The [desktop trace](operations/runbook.md#check-the-desktop-reader) showed no IPv4 or IPv6 sockets in the demo process. See [ADR 0003](adr/0003-remote-content.md). |
 | C01 | Dedicated Chromium profile and process | Tested locally | `025e66c`, `69efa6f` and `69f787f`. Private pipe, ownership, directory replacement, interrupted targets, restart and local removal have offline checks. |
 | C02 | Interactive sign-in | Connected live | [2026-12-20 check](#connection-check-on-2026-12-20) at `0f992f4`. The managed browser session reached the read-only reader. |
-| C03 | Primary mailbox and read operations | Inbox previews verified live | The initial page came from `StartupData`. [Adapter fixtures](../crates/web/src/tests.rs) cover additional operations. Standalone page and thread retrieval still need live evidence. |
-| C04 | Native provider and session lifecycle | Tested offline | `ec386e8` and `5d9f45f`. [Worker tests](../crates/app/src/live.rs) cover superseded replies, cancellation, stale results, expiry and denial. Authenticated restart and sign-out remain pending. |
+| C03 | Primary mailbox and read operations | Inbox previews verified live | The initial page came from `StartupData`. Standalone list and item reads remain unverified. |
+| C04 | Native provider and session lifecycle | Restart reached previews | At `3602f00` the same managed profile reached the verified Inbox again. Prompt-free resume, expiry and sign-out remain pending. |
 | S01 | Synthetic persistence | Tested offline | `7f62745` and `d658ca4`. [Store tests](../crates/store/src/tests.rs) cover migrations from v1, v2 and v3, rollback, invalid checkpoints, replay, body representations and isolation. |
 | D03 | Reader navigation and recovery | Tested offline | `42c93ab` and `eff8873`. Both continuation styles, restart, responsive layouts, themes, Arabic and English, selection and scroll retention exercised under nested Xwayland. |
-| C05 | Independent read checks from the initial Inbox | Tested offline | [ADR 0007](adr/0007-independent-read-checks.md) and the [independent read tests](../crates/web/src/tests.rs). Live authorization and effects are open. |
+| C05 | Independent read checks from the initial Inbox | Thread refused live | [GetConversationItems returned HTTP 401](contracts/outlook-web.md#independent-read-checks-on-2026-12-20). The automatic mailbox identity check passed. |
 | D04 | Reply context and expanded text | Tested offline | [Reading pane](../crates/app/src/desktop/reading.rs) and [reader checks](operations/runbook.md#check-the-desktop-reader). |
+| D05 | Multiline Inbox previews | Tested offline | Reproduced vertically clipped subjects with synthetic CRLF text. Inspected corrected rows, wrapping subjects and selection on resize across 680–2560 px, light and dark themes and Arabic text. |
 
 ## Independent reads and offline verification on 2026-12-20
 
@@ -133,7 +134,7 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 | Phase | Status | Next evidence required |
 |---|---|---|
 | 0. Foundation | In progress | Complete remaining static review and list any narrowly scoped live checks. |
-| 1. Connectivity | Inbox previews connected | Verify independent list and thread access, server state, authenticated restart, expiry, denial and local sign-out. |
+| 1. Connectivity | Inbox previews connected | Verify independent list and item access, server state, prompt-free restart, expiry, denial and local sign-out. Full threads require an authorized path. |
 | 2. Sync and storage | Synthetic checks passed | Real storage is gated. Confirm deletion semantics and live checkpoint behavior before extending the cache. |
 | 3. Native reader | Live Inbox displayed | Physical GNOME scaling, accessibility and full thread display remain to be checked. |
 | 4. Reading and attachments | In progress | Plain text and preview fallback work offline. Verify isolated rendering, inline resources, downloads and search. |
@@ -145,10 +146,9 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 
 ## Next verification
 
-1. On the next [authorized launch](operations/runbook.md#check-the-experimental-connection),
-   record the fixed read mode, manual refresh and first automatic identity
-   check. On a controlled unread conversation, check Enter for a verified
-   thread and plain text, then F8 separately for an independent Inbox.
+1. On an [authorized launch](operations/runbook.md#check-the-experimental-connection),
+   check manual refresh and F8 separately for an independent Inbox.
+   Leave the refused conversation operation disabled.
    Confirm unread state, receipt suppression and tracking protection
    independently. Stop on policy refusal.
 2. Check browser resume, expiry, policy refusal and cleanup with a signed-in
