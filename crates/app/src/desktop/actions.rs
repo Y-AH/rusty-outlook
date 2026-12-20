@@ -19,25 +19,103 @@ impl Reader {
             && self.model.mode.access.lists == Access::Verified
     }
 
-    pub(super) fn mark(&mut self, scope: ReadScope, read: bool, cx: &mut Context<Self>) {
+    pub(super) fn mark_threads(&mut self, read: bool, cx: &mut Context<Self>) {
+        let ids = if self.batch.is_empty() {
+            self.selected_id().into_iter().collect()
+        } else {
+            self.batch.clone()
+        };
+        self.mark(ReadScope::Conversations(ids), read, cx);
+    }
+
+    fn mark_message(&mut self, item: outlook_core::ItemId, read: bool, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected_id() {
+            self.mark(ReadScope::Message(id, item), read, cx);
+        }
+    }
+
+    fn mark(&mut self, scope: ReadScope, read: bool, cx: &mut Context<Self>) {
         if self.model.pending.is_some() || !self.can_change_read_state() {
             return;
         }
-        let Some(conversation) = self.selected_id() else {
-            return;
-        };
-        let change = SetRead {
-            conversation,
-            scope,
-            read,
-        };
+        let change = SetRead { scope, read };
         if change.matches(self.mail()) {
             self.request(Action::Write(Mutation::SetRead(change)), cx);
         }
     }
 
+    pub(super) fn toggle_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.can_change_read_state() || self.writing() {
+            return;
+        }
+        let Some(row) = self.folder().rows().get(index) else {
+            return;
+        };
+        let id = row.id.clone();
+        self.cancel(cx);
+        self.move_menu = None;
+        if let Some(index) = self.batch.iter().position(|i| i == &id) {
+            self.batch.remove(index);
+        } else if self.batch.len() < SetRead::LIMIT {
+            self.batch.push(id);
+        }
+        self.selected = None;
+        self.body_scroll = ScrollHandle::new();
+        cx.notify();
+    }
+
+    pub(super) fn batch_panel(&self, cx: &mut Context<Self>) -> Div {
+        let n = self.batch.len();
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .child(format!("{n} selected in {}", folder_name(self.folder())))
+            .child(self.detail(format!(
+                "Ctrl+click to select up to {} conversations",
+                SetRead::LIMIT
+            )))
+            .when(self.model.pending.is_none(), |d| {
+                d.child(
+                    line()
+                        .gap_3()
+                        .flex_wrap()
+                        .child(self.read_button(
+                            "batch-read",
+                            "Mark read",
+                            |this, cx| this.mark_threads(true, cx),
+                            cx,
+                        ))
+                        .child(self.read_button(
+                            "batch-unread",
+                            "Mark unread",
+                            |this, cx| this.mark_threads(false, cx),
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .id("clear-batch")
+                                .cursor_pointer()
+                                .child("Clear")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.batch.clear();
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+    }
+
     pub(super) fn auto_mark(&mut self, cx: &mut Context<Self>) {
-        if !self.auto_read || self.search.is_some() || !self.can_change_read_state() {
+        if !self.batch.is_empty()
+            || !self.auto_read
+            || self.search.is_some()
+            || !self.can_change_read_state()
+        {
             return;
         }
         let Some(id) = self.selected_id() else { return };
@@ -55,7 +133,7 @@ impl Reader {
                 ReadingText::Unique(_) | ReadingText::Normalized(_)
             )
         {
-            self.mark(ReadScope::Message(item.id.clone()), true, cx);
+            self.mark_message(item.id.clone(), true, cx);
         }
     }
 
@@ -98,9 +176,7 @@ impl Reader {
                         } else {
                             "Mark thread unread"
                         })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.mark(ReadScope::ConversationInFolder, unread, cx)
-                        })),
+                        .on_click(cx.listener(move |this, _, _, cx| this.mark_threads(unread, cx))),
                 )
             })
             .when(
@@ -166,7 +242,7 @@ impl Reader {
                                 "Mark message read"
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.mark(ReadScope::Message(key.clone()), !read, cx)
+                                this.mark_message(key.clone(), !read, cx)
                             })),
                     )
                 },

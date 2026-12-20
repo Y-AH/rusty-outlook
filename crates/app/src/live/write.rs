@@ -20,10 +20,17 @@ impl Mutation {
     pub(super) fn invalidate(&self, mail: &mut Mailbox) -> Action {
         match self {
             Self::SetRead(change) => {
-                if mail.thread(&change.conversation).is_some() {
-                    mail.thread_mut(change.conversation.clone()).sync_state = None;
+                if let [id] = change.conversations() {
+                    if mail.thread(id).is_some() {
+                        mail.thread_mut(id.clone()).sync_state = None;
+                    }
+                    Action::Refresh(Some(id.clone()))
+                } else {
+                    for id in change.conversations() {
+                        mail.invalidate_thread(id);
+                    }
+                    Action::Refresh(None)
                 }
-                Action::Refresh(Some(change.conversation.clone()))
             }
             Self::Move(change) => {
                 mail.invalidate_thread(&change.conversation);

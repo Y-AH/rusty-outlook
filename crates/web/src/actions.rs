@@ -29,36 +29,49 @@ pub struct MoveConversation {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadScope {
-    Message(ItemId),
-    ConversationInFolder,
+    Message(ConversationId, ItemId),
+    Conversations(Vec<ConversationId>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetRead {
-    pub conversation: ConversationId,
     pub scope: ReadScope,
     pub read: bool,
 }
 
 impl SetRead {
+    pub const LIMIT: usize = 50;
+
+    pub fn conversations(&self) -> &[ConversationId] {
+        match &self.scope {
+            ReadScope::Message(id, _) => std::slice::from_ref(id),
+            ReadScope::Conversations(ids) => ids,
+        }
+    }
+
     pub fn confirmed(&self, mail: &Mailbox) -> bool {
         let Some(folder) = mail.active_folder() else {
             return false;
         };
-        let Some(index) = folder.index_of(&self.conversation) else {
-            return false;
-        };
         match &self.scope {
-            ReadScope::ConversationInFolder => {
-                folder.rows()[index].unread.is_unread_in_folder() != self.read
+            ReadScope::Conversations(ids) => {
+                !ids.is_empty()
+                    && ids.iter().all(|id| {
+                        folder.index_of(id).is_some_and(|i| {
+                            folder.rows()[i].unread.is_unread_in_folder() != self.read
+                        })
+                    })
             }
-            ReadScope::Message(key) => mail.thread(&self.conversation).is_some_and(|thread| {
-                thread.items().iter().any(|item| {
-                    &item.id == key
-                        && item.folder.as_ref() == Some(&folder.id)
-                        && item.details.is_read == Some(self.read)
-                })
-            }),
+            ReadScope::Message(id, key) => {
+                folder.index_of(id).is_some()
+                    && mail.thread(id).is_some_and(|thread| {
+                        thread.items().iter().any(|item| {
+                            &item.id == key
+                                && item.folder.as_ref() == Some(&folder.id)
+                                && item.details.is_read == Some(self.read)
+                        })
+                    })
+            }
         }
     }
 
@@ -66,12 +79,18 @@ impl SetRead {
         let Some(folder) = mail.active_folder() else {
             return false;
         };
-        if folder.index_of(&self.conversation).is_none() {
+        let ids = self.conversations();
+        let mut seen = std::collections::HashSet::new();
+        if !(1..=Self::LIMIT).contains(&ids.len())
+            || ids
+                .iter()
+                .any(|id| folder.index_of(id).is_none() || !seen.insert(id))
+        {
             return false;
         }
         match &self.scope {
-            ReadScope::ConversationInFolder => true,
-            ReadScope::Message(key) => mail.thread(&self.conversation).is_some_and(|thread| {
+            ReadScope::Conversations(_) => true,
+            ReadScope::Message(id, key) => mail.thread(id).is_some_and(|thread| {
                 thread.items().iter().any(|item| {
                     &item.id == key
                         && item.folder.as_ref() == Some(&folder.id)
@@ -136,11 +155,11 @@ impl<T: Transport> Service<T> {
         if !startup.folders.iter().any(|f| &f.id == folder) {
             return Err(Error::Checkpoint);
         }
-        if let ReadScope::Message(key) = &change.scope {
+        if let ReadScope::Message(id, key) = &change.scope {
             // Immutable IDs can survive a move. Check the parent and thread
             // again before applying a message-only action.
             let data = self.optional(Read::Items(std::slice::from_ref(key)))?;
-            wire::check_target(&data, key, folder, &change.conversation, change.read)?;
+            wire::check_target(&data, key, folder, id, change.read)?;
         }
         // No retry after dispatch, even when the outcome is unknown.
         let result = self

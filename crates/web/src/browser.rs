@@ -857,8 +857,7 @@ mod tests {
             assert_eq!(item["IsRightsManaged"], true);
             assert!(item["NormalizedBody"].is_null() && item["Preview"].is_null());
             let mark = crate::SetRead {
-                conversation: "Ab".parse().unwrap(),
-                scope: crate::ReadScope::Message("three".parse().unwrap()),
+                scope: crate::ReadScope::Message("Ab".parse().unwrap(), "three".parse().unwrap()),
                 read: false,
             };
             let reply = browser

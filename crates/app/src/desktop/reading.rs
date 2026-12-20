@@ -147,7 +147,7 @@ impl Reader {
             .child(self.detail(label))
     }
 
-    fn read_button(
+    pub(super) fn read_button(
         &self,
         id: &'static str,
         label: &'static str,
@@ -255,6 +255,9 @@ impl Reader {
     pub(super) fn reading_pane(&self, cx: &mut Context<Self>) -> Div {
         if self.search.is_some() {
             return self.empty("Select a search result");
+        }
+        if !self.batch.is_empty() {
+            return self.batch_panel(cx);
         }
         let Some(row) = self.selected.and_then(|i| self.folder().rows().get(i)) else {
             return self.empty("Select a conversation");

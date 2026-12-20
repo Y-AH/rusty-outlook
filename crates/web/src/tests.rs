@@ -1143,15 +1143,11 @@ mod read_state {
     use super::*;
 
     fn change(scope: ReadScope, read: bool) -> SetRead {
-        SetRead {
-            conversation: "Ab".parse().unwrap(),
-            scope,
-            read,
-        }
+        SetRead { scope, read }
     }
 
     fn message() -> ReadScope {
-        ReadScope::Message("three".parse().unwrap())
+        ReadScope::Message("Ab".parse().unwrap(), "three".parse().unwrap())
     }
 
     #[test]
@@ -1167,7 +1163,8 @@ mod read_state {
             assert_eq!(item["ItemId"]["Id"], "three");
             assert_eq!(item["Updates"][0]["Path"]["FieldURI"], "IsRead");
             assert_eq!(item["Updates"][0]["Item"]["IsRead"], read);
-            let thread = change(ReadScope::ConversationInFolder, read).request(&folder);
+            let thread = change(ReadScope::Conversations(vec!["Ab".parse().unwrap()]), read)
+                .request(&folder);
             assert_eq!(thread["action"], "ApplyConversationAction");
             let action = &thread["body"]["Body"]["ConversationActions"][0];
             assert_eq!(action["Action"], "SetReadState");
@@ -1242,7 +1239,7 @@ mod read_state {
     fn validate_authoritative_item_and_do_not_change_local_counts_on_ack() {
         let (mut service, mail) = setup();
         let change = change(message(), true);
-        let details = &mail.thread(&change.conversation).unwrap().items()[0].details;
+        let details = &mail.thread(&change.conversations()[0]).unwrap().items()[0].details;
         assert_eq!(
             details.to.as_ref().unwrap()[0],
             "Alex <alex@example.invalid>"
@@ -1276,10 +1273,68 @@ mod read_state {
         service.transport.startup["owaUserConfig"]["SessionSettings"]["MailboxGuid"] =
             json!("dddddddd-dddd-dddd-dddd-dddddddddddd");
         assert_eq!(
-            service.set_read(&mail, &change(ReadScope::ConversationInFolder, true)),
+            service.set_read(
+                &mail,
+                &change(ReadScope::Conversations(vec!["Ab".parse().unwrap()]), true)
+            ),
             Err(Error::Identity)
         );
         assert_eq!(service.transport.writes, 0);
+    }
+
+    #[test]
+    fn bulk_read_requires_distinct_loaded_conversations_and_per_row_success() {
+        let (mut service, mail) = setup();
+        let batch = |ids: Vec<&str>| {
+            change(
+                ReadScope::Conversations(ids.into_iter().map(|id| id.parse().unwrap()).collect()),
+                true,
+            )
+        };
+        for invalid in [
+            vec![],
+            vec!["Ab", "Ab"],
+            vec!["Ab", "other"],
+            vec!["Ab"; SetRead::LIMIT + 1],
+        ] {
+            assert_eq!(
+                service.set_read(&mail, &batch(invalid)),
+                Err(Error::Checkpoint)
+            );
+        }
+        assert_eq!(service.transport.writes, 0);
+        let change = batch(vec!["Ab", "ab"]);
+        let request = change.request(&"In".parse().unwrap());
+        let actions = request["body"]["Body"]["ConversationActions"]
+            .as_array()
+            .unwrap();
+        assert_eq!(actions.len(), 2);
+        for (action, id) in actions.iter().zip(["Ab", "ab"]) {
+            assert_eq!(action["ConversationId"]["Id"], id);
+            assert_eq!(action["SuppressReadReceipts"], true);
+            assert_eq!(action["ContextFolderId"]["BaseFolderId"]["Id"], "In");
+        }
+        assert!(!change.confirmed(&mail));
+        let ok = json!({"__type":"ApplyConversationActionResponseMessage:#Exchange",
+            "ResponseClass":"Success","ResponseCode":"NoError"});
+        let results = |items: Vec<Value>| json!({"Body":{"ResponseMessages":{"Items":items}}});
+        for (items, expected) in [
+            (vec![ok.clone(), ok.clone()], Ok(())),
+            (vec![ok.clone()], Err(Error::WriteUnconfirmed)),
+            (
+                vec![ok.clone(), json!({"ResponseCode":"ErrorServerBusy"})],
+                Err(Error::WriteUnconfirmed),
+            ),
+            (
+                vec![ok, json!({"ResponseCode":"ErrorAccessDenied"})],
+                Err(Error::AccessDenied),
+            ),
+        ] {
+            service.transport.response = Ok(results(items));
+            service.transport.writes = 0;
+            assert_eq!(service.set_read(&mail, &change), expected);
+            assert_eq!(service.transport.writes, 1);
+        }
     }
 
     #[test]

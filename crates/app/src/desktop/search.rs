@@ -63,6 +63,7 @@ impl Reader {
         }
         self.drawer = false;
         self.move_menu = None;
+        self.batch.clear();
         self.search = self.search.is_none().then(Search::default);
         self.update_search();
         cx.notify();

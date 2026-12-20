@@ -27,6 +27,7 @@ Use **Ctrl+F** to search loaded mail in the active folder. Drag pane dividers
 to resize them. Use **Refresh** or **F5** for an immediate update. **Account** shows the
 signed-in address and session settings. Mark a single message read or unread
 in its header. The conversation toolbar applies to the current folder.
+Ctrl+click up to 50 conversations in one folder to mark them together.
 Use **Move…** to archive, move to Deleted Items or restore to a chosen
 folder. Confirm the source and destination before applying the move.
 Automatic marking is off by default. Read receipts are suppressed. These

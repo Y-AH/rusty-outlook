@@ -132,6 +132,8 @@ pub fn run(config: Option<Config>) -> ExitCode {
                     },
                     auto_page: true,
                     auto_read: false,
+                    auto_read_request: None,
+                    batch: Vec::new(),
                     search: None,
                     panes: Panes::default(),
                     move_menu: None,
@@ -194,6 +196,8 @@ struct Position {
 struct Reader {
     auto_page: bool,
     auto_read: bool,
+    auto_read_request: Option<u64>,
+    batch: Vec<ConversationId>,
     search: Option<search::Search>,
     panes: Panes,
     move_menu: Option<actions::MoveMenu>,
@@ -256,11 +260,13 @@ impl Reader {
         }
         self.expanded = false;
         self.auto_read = false;
+        self.auto_read_request = None;
         self.move_menu = None;
         self.worker = None;
         self.account_menu = false;
         self.auto_page = true;
         self.positions.clear();
+        self.batch.clear();
         self.search = None;
         self.folder_scroll = ScrollHandle::new();
         let interactive = matches!(
@@ -289,6 +295,7 @@ impl Reader {
                             return;
                         }
                         let first = reader.model.mail.is_none();
+                        let writing = reader.writing();
                         let selected = reader.selected_id();
                         let just_opened = matches!(reader.model.pending, Some(Action::Thread(_)))
                             && matches!(&update, live::Update::Snapshot{serial,..} if *serial == reader.model.serial);
@@ -303,6 +310,11 @@ impl Reader {
                         reader.model.apply(generation, update);
                         if reader.model.mail.is_some() {
                             reader.update_search();
+                            if writing && reader.model.pending.is_none() {
+                                reader.batch.clear();
+                            } else if let Some(folder)=reader.model.mail.as_ref().and_then(Mailbox::active_folder) {
+                                reader.batch.retain(|id| folder.index_of(id).is_some());
+                            }
                             if first && reader.config.is_some() {
                                 if reader
                                     .config
@@ -323,7 +335,7 @@ impl Reader {
                             } else {
                                 reader.restore_selection(selected);
                             }
-                            if just_opened {
+                            if just_opened && reader.auto_read_request.take() == Some(reader.model.serial) {
                                 reader.auto_mark(cx);
                             }
                             if first && reader.model.mode.startup_page {
@@ -339,6 +351,7 @@ impl Reader {
                             reader.move_menu = None;
                             reader.account_menu = false;
                             reader.search = None;
+                            reader.batch.clear();
                         }
                         cx.notify();
                     })
@@ -374,6 +387,7 @@ impl Reader {
         self.model.reset(State::SignedOut);
         self.selected = None;
         self.positions.clear();
+        self.batch.clear();
         self.search = None;
         self.folder_scroll = ScrollHandle::new();
         let worker = self.worker.take();
@@ -483,6 +497,7 @@ impl Reader {
             return;
         }
         self.drawer = false;
+        self.batch.clear();
         self.search = None;
         self.move_menu = None;
         self.auto_page = true;
@@ -533,6 +548,7 @@ impl Reader {
             return;
         };
         let id = row.id.clone();
+        self.batch.clear();
         let changed = self.selected != Some(index);
         if changed {
             self.move_menu = None;
@@ -550,6 +566,9 @@ impl Reader {
             .scroll_to_item(index, ScrollStrategy::Nearest);
         if self.model.pending != Some(Action::OpenInbox) && self.mail().thread(&id).is_none() {
             self.load_selected(cx);
+            if changed && self.auto_read && matches!(self.model.pending, Some(Action::Thread(_))) {
+                self.auto_read_request = Some(self.model.serial);
+            }
         } else if changed {
             self.auto_mark(cx);
         }
@@ -611,11 +630,7 @@ impl Reader {
             && self.model.mail.is_some()
             && matches!(key.key.as_str(), "q" | "u")
         {
-            self.mark(
-                outlook_web::ReadScope::ConversationInFolder,
-                key.key == "q",
-                cx,
-            );
+            self.mark_threads(key.key == "q", cx);
             return;
         }
         if key.modifiers != Default::default() {
@@ -645,6 +660,10 @@ impl Reader {
             }
             "f5" => self.refresh(cx),
             "f6" => self.switch_demo(cx),
+            "escape" if !self.batch.is_empty() && !self.writing() => {
+                self.batch.clear();
+                cx.notify();
+            }
             "escape" if self.move_menu.is_some() => {
                 self.move_menu = None;
                 cx.notify();
@@ -822,6 +841,7 @@ impl Reader {
         let hover = self.colors.sidebar;
         let row = &self.folder().rows()[index];
         let unread = row.unread.is_unread_in_folder();
+        let selected = selected || (self.search.is_none() && self.batch.contains(&row.id));
 
         let clip = "M8 12l6-6a3 3 0 0 1 4 4L9 19a4 4 0 0 1-6-6l9-9a6 6 0 0 1 8 8l-8 8";
         div()
@@ -905,9 +925,13 @@ impl Reader {
                             .child(single_line(&row.preview)),
                     ),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.search = None;
-                this.select_row(index, cx)
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                if event.modifiers().control && this.config.is_none() && this.search.is_none() {
+                    this.toggle_row(index, cx);
+                } else {
+                    this.search = None;
+                    this.select_row(index, cx)
+                }
             }))
     }
 

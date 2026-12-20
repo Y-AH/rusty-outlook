@@ -76,10 +76,12 @@ read state. Reject drafts, protection flags and ambiguous responses.
 Two December `ApplyConversationAction` requests used SetReadState with
 ContextFolderId and receipt suppression. The archived
 `owa.worker.229.d3a7681d.js` passes an isRead boolean and omits
-ConversationLastSyncTime when messagesAsOf is absent. Use one conversation,
-always include the current folder and omit that unavailable timestamp.
+ConversationLastSyncTime when messagesAsOf is absent. The same worker maps a
+list of IDs to ConversationActions. Include the current folder on every
+action and omit that unavailable timestamp. Limit each command locally to
+50 distinct loaded IDs.
 The action covers the conversation in that folder at dispatch time.
-Require one successful response and reconcile with the list. Both captures
+Require one successful response per action and reconcile with the list. Both captures
 show marking read. The inverse is supported by the static boolean paths.
 Live mutation acceptance remains open. See [ADR 0012](../adr/0012-mailbox-actions.md).
 

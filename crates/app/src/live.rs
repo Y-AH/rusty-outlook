@@ -587,6 +587,7 @@ fn run(
         // A write is dispatched at most once. Only reconciliation reads
         // may enter the retry loop below, even after an ambiguous result.
         let mut written = None;
+        let mut uncertain = false;
         if let Action::Write(change) = &request.action {
             let Source::Browser(session) = &mut source else {
                 let _ = updates.send_blocking(Update::Stale(id, "Changes unavailable offline"));
@@ -596,7 +597,8 @@ fn run(
                 return Err(Error::Identity);
             }
             match change.dispatch(session, &mail) {
-                Ok(()) | Err(Error::WriteUnconfirmed) => {}
+                Ok(()) => {}
+                Err(Error::WriteUnconfirmed) => uncertain = true,
                 Err(
                     Error::Checkpoint
                     | Error::Protocol
@@ -627,9 +629,15 @@ fn run(
                 _ => source
                     .apply(&mut candidate, &mut staged, &request, cancel)
                     .and_then(|status| match &written {
-                        Some(change) if cancel.current(id) => {
-                            change.reconcile(&mut candidate, &mut source)
-                        }
+                        Some(change) if cancel.current(id) => change
+                            .reconcile(&mut candidate, &mut source)
+                            .map(|message| {
+                                if uncertain {
+                                    "Could not confirm every change. Check the refreshed mailbox."
+                                } else {
+                                    message
+                                }
+                            }),
                         _ => Ok(status),
                     }),
             };

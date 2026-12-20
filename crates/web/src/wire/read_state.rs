@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 impl SetRead {
     pub(crate) fn request(&self, folder: &FolderId) -> Value {
         match &self.scope {
-            ReadScope::Message(item) => service_request(
+            ReadScope::Message(_, item) => service_request(
                 "UpdateItem",
                 "V2018_01_08",
                 json!({
@@ -26,20 +26,20 @@ impl SetRead {
                     "SuppressReadReceipts":true
                 }),
             ),
-            ReadScope::ConversationInFolder => service_request(
+            ReadScope::Conversations(ids) => service_request(
                 "ApplyConversationAction",
                 "V2018_01_08",
                 json!({
                     "__type":"ApplyConversationActionRequest:#Exchange",
-                    "ConversationActions":[{
+                    "ConversationActions":ids.iter().map(|id| json!({
                         "__type":"ConversationAction:#Exchange",
                         "Action":"SetReadState",
-                        "ConversationId":{"__type":"ItemId:#Exchange","Id":self.conversation.as_str()},
+                        "ConversationId":{"__type":"ItemId:#Exchange","Id":id.as_str()},
                         "IsRead":self.read,
                         "SuppressReadReceipts":true,
                         "ContextFolderId":{"__type":"TargetFolderId:#Exchange",
                             "BaseFolderId":{"__type":"FolderId:#Exchange","Id":folder.as_str()}}
-                    }],
+                    })).collect::<Vec<_>>(),
                     "ReturnMovedItemIds":false
                 }),
             ),
@@ -47,9 +47,9 @@ impl SetRead {
     }
 
     pub(crate) fn validate_result(&self, data: &Value) -> Result<()> {
-        let result = single(data)?;
         match &self.scope {
-            ReadScope::Message(expected) => {
+            ReadScope::Message(_, expected) => {
+                let result = single(data)?;
                 if result["__type"] != "UpdateItemResponseMessage:#Exchange" {
                     return Err(Error::Protocol);
                 }
@@ -60,9 +60,20 @@ impl SetRead {
                     return Err(Error::Identity);
                 }
             }
-            ReadScope::ConversationInFolder => {
-                if result["__type"] != "ApplyConversationActionResponseMessage:#Exchange" {
-                    return Err(Error::Protocol);
+            ReadScope::Conversations(ids) => {
+                let results = array(&data["Body"]["ResponseMessages"]["Items"])?;
+                let mut incomplete = results.len() != ids.len();
+                for result in results {
+                    match super::success(result) {
+                        Err(e @ (Error::AccessDenied | Error::Expired)) => return Err(e),
+                        Ok(v)
+                            if v["__type"]
+                                == "ApplyConversationActionResponseMessage:#Exchange" => {}
+                        _ => incomplete = true,
+                    }
+                }
+                if incomplete {
+                    return Err(Error::WriteUnconfirmed);
                 }
             }
         }

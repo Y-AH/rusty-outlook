@@ -93,7 +93,11 @@ separators when converting HTML to inert text.
 
 Message actions target one eligible non-draft message in the active folder.
 Conversation actions affect that conversation in the active folder. Use
-Ctrl+Q for read and Ctrl+U for unread. Account can opt in to marking the
+Ctrl+Q for read and Ctrl+U for unread. Ctrl+click builds a selection of up
+to 50 distinct conversations in this folder. Changing folders, starting a
+search or pressing Escape clears it. Invalidate affected threads on bulk
+changes and verify every selected row against the refreshed folder.
+Account can opt in to marking the
 first displayed message on opening a thread, for this session only. Require
 complete readable text and a known unread message in this folder. A preview,
 background refresh or missing flag never triggers a write. Suppress receipts.
