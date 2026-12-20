@@ -38,6 +38,7 @@ fn fixture(account: &str, mailbox: &str, label: &str) -> Mailbox {
     t.sync_state = Some("opaque".into());
     t.merge([
         Ok(ItemUpdate {
+            details: Default::default(),
             id: "item".parse().unwrap(),
             folder: Some("Sent".parse().unwrap()),
             sender: Some("Sender".into()),
@@ -101,6 +102,7 @@ fn restart_keeps_overlap_history_representations_failures_and_omitted_fields() {
         });
         mail.thread_mut("Ab".parse().unwrap())
             .merge([Ok(ItemUpdate {
+                details: Default::default(),
                 id: "item".parse().unwrap(),
                 folder: None,
                 sender: None,

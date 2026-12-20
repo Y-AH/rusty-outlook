@@ -373,6 +373,7 @@ fn load_threads(db: &Connection, scope: i64, mail: &mut Mailbox) -> Result<()> {
         while let Some(i) = rows.next()? {
             let item: String = i.get(0)?;
             let mut update = ItemUpdate {
+                details: Default::default(),
                 id: parse(item.clone())?,
                 folder: i.get::<_, Option<String>>(1)?.map(parse).transpose()?,
                 sender: i.get(2)?,

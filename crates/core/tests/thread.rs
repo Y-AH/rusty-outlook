@@ -2,6 +2,7 @@ use outlook_core::{Body, Change, ItemId, ItemUpdate, ReadingText, Thread};
 
 fn update(id: &str) -> ItemUpdate {
     ItemUpdate {
+        details: Default::default(),
         id: id.parse().unwrap(),
         folder: None,
         received_at: None,
@@ -148,6 +149,7 @@ fn new_arrivals_sort_by_delivery_when_all_times_are_known() {
     for (id, time) in [("old", 1), ("new", 3), ("middle", 2)] {
         thread.apply(outlook_core::Messages {
             items: vec![ItemUpdate {
+                details: Default::default(),
                 received_at: Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(time)),
                 ..update(id)
             }],

@@ -1138,3 +1138,166 @@ fn deep_count_refresh_ignores_missing_counts_and_preserves_named_hierarchy() {
     );
     assert_eq!(service.capabilities.counts, Access::Verified);
 }
+
+mod read_state {
+    use super::*;
+
+    fn change(scope: ReadScope, read: bool) -> SetRead {
+        SetRead {
+            conversation: "Ab".parse().unwrap(),
+            scope,
+            read,
+        }
+    }
+
+    fn message() -> ReadScope {
+        ReadScope::Message("three".parse().unwrap())
+    }
+
+    #[test]
+    fn requests_are_scoped_and_always_suppress_receipts() {
+        for read in [false, true] {
+            let folder = "In".parse().unwrap();
+            let single = change(message(), read).request(&folder);
+            let body = &single["body"]["Body"];
+            assert_eq!(single["action"], "UpdateItem");
+            assert_eq!(body["SuppressReadReceipts"], true);
+            assert_eq!(body["MessageDisposition"], "SaveOnly");
+            let item = &body["ItemChanges"][0];
+            assert_eq!(item["ItemId"]["Id"], "three");
+            assert_eq!(item["Updates"][0]["Path"]["FieldURI"], "IsRead");
+            assert_eq!(item["Updates"][0]["Item"]["IsRead"], read);
+            let thread = change(ReadScope::ConversationInFolder, read).request(&folder);
+            assert_eq!(thread["action"], "ApplyConversationAction");
+            let action = &thread["body"]["Body"]["ConversationActions"][0];
+            assert_eq!(action["Action"], "SetReadState");
+            assert_eq!(action["ConversationId"]["Id"], "Ab");
+            assert_eq!(action["ContextFolderId"]["BaseFolderId"]["Id"], "In");
+            assert_eq!(action["SuppressReadReceipts"], true);
+            assert_eq!(action["IsRead"], read);
+        }
+    }
+
+    struct WriteTest {
+        startup: Value,
+        item: Value,
+        writes: usize,
+        response: Result<Value>,
+    }
+
+    impl Transport for WriteTest {
+        fn recheck(&mut self) -> Result<Startup> {
+            wire::startup(&self.startup)
+        }
+        fn read(&mut self, read: Read<'_>) -> Result<Value> {
+            let Read::Items([id]) = read else {
+                panic!("unexpected read")
+            };
+            assert_eq!(id.as_str(), "three");
+            Ok(self.item.clone())
+        }
+        fn write_read_state(&mut self, _: &SetRead, folder: &FolderId) -> Result<Value> {
+            assert_eq!(folder.as_str(), "In");
+            self.writes += 1;
+            self.response.clone()
+        }
+    }
+
+    fn setup() -> (Service<WriteTest>, Mailbox) {
+        let (identity, mut inbox) = wire::startup(&bundled()).unwrap().into_inbox().unwrap();
+        let item = single(json!({"Items":[{
+            "__type":"Message:#Exchange","ItemId":{"Id":"three"},"ParentFolderId":{"Id":"In"},
+            "ConversationId":{"Id":"Ab"},"IsRead":false,"IsDraft":false,
+            "From":{"Mailbox":{"EmailAddress":"lee@example.invalid"}},
+            "ToRecipients":[{"Name":"Alex","EmailAddress":"alex@example.invalid"}],
+            "Attachments":[{"Name":"hello.txt","Size":10,"IsInline":false}],
+            "NormalizedBody":{"BodyType":"Text","Value":"Synthetic"}
+        }]}));
+        let mut messages = Messages::default();
+        let id = "Ab".parse().unwrap();
+        wire::batch(&item, &id, &["three".parse().unwrap()], &mut messages).unwrap();
+        inbox.mail.thread_mut(id).apply(messages);
+        let response = single(json!({"__type":"UpdateItemResponseMessage:#Exchange",
+            "Items":[{"ItemId":{"Id":"three"}}]}));
+        (
+            Service {
+                identity,
+                guarded_inbox: Some("In".parse().unwrap()),
+                capabilities: Capabilities {
+                    lists: Access::Verified,
+                    ..Default::default()
+                },
+                transport: WriteTest {
+                    startup: bundled(),
+                    item,
+                    writes: 0,
+                    response: Ok(response),
+                },
+            },
+            inbox.mail,
+        )
+    }
+
+    #[test]
+    fn validate_authoritative_item_and_do_not_change_local_counts_on_ack() {
+        let (mut service, mail) = setup();
+        let change = change(message(), true);
+        let details = &mail.thread(&change.conversation).unwrap().items()[0].details;
+        assert_eq!(
+            details.to.as_ref().unwrap()[0],
+            "Alex <alex@example.invalid>"
+        );
+        assert_eq!(details.attachments.as_ref().unwrap()[0].size, Some(10));
+        service.set_read(&mail, &change).unwrap();
+        assert_eq!(service.transport.writes, 1);
+        assert!(!change.confirmed(&mail));
+        assert_eq!(mail.active_folder().unwrap().unread, Some(3));
+    }
+
+    #[test]
+    fn stale_moved_draft_protected_or_other_account_cannot_write() {
+        for (k, v) in [
+            ("IsRead", json!(true)),
+            ("IsDraft", json!(true)),
+            ("IsRightsManaged", json!(true)),
+            ("ParentFolderId", json!({"Id":"S"})),
+            ("ConversationId", json!({"Id":"ab"})),
+            ("ItemId", json!({"Id":"Three"})),
+        ] {
+            let (mut service, mail) = setup();
+            service.transport.item["Body"]["ResponseMessages"]["Items"][0]["Items"][0][k] = v;
+            assert_eq!(
+                service.set_read(&mail, &change(message(), true)),
+                Err(Error::Checkpoint)
+            );
+            assert_eq!(service.transport.writes, 0);
+        }
+        let (mut service, mail) = setup();
+        service.transport.startup["owaUserConfig"]["SessionSettings"]["MailboxGuid"] =
+            json!("dddddddd-dddd-dddd-dddd-dddddddddddd");
+        assert_eq!(
+            service.set_read(&mail, &change(ReadScope::ConversationInFolder, true)),
+            Err(Error::Identity)
+        );
+        assert_eq!(service.transport.writes, 0);
+    }
+
+    #[test]
+    fn ambiguous_writes_are_never_replayed_and_acknowledgements_are_correlated() {
+        let (mut service, mail) = setup();
+        service.transport.response = Err(Error::Offline);
+        assert_eq!(
+            service.set_read(&mail, &change(message(), true)),
+            Err(Error::WriteUnconfirmed)
+        );
+        assert_eq!(service.transport.writes, 1);
+        let (mut service, mail) = setup();
+        service.transport.response.as_mut().unwrap()["Body"]["ResponseMessages"]["Items"][0]["Items"]
+            [0]["ItemId"]["Id"] = json!("Three");
+        assert_eq!(
+            service.set_read(&mail, &change(message(), true)),
+            Err(Error::Identity)
+        );
+        assert_eq!(service.transport.writes, 1);
+    }
+}

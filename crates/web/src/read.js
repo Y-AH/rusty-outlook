@@ -58,7 +58,8 @@ async function (request) {
         "HasAttachments","ConversationNodes","TotalConversationNodesCount",
         "InternetMessageId","ParentInternetMessageId","IsRootNode",
         "SyncState","__type","ItemId","Id","From","Sender","DateTimeReceived","UniqueBody",
-        "NormalizedBody","BodyType","Value","IsTruncated","IsRightsManaged"
+        "NormalizedBody","BodyType","Value","IsTruncated","IsRightsManaged",
+        "IsRead","IsDraft","ToRecipients","CcRecipients","Attachments","Size","IsInline"
     ]);
     const readsMessages = request.action === "GetConversationItems" || request.action === "GetItem";
     const bodies = new WeakSet();
@@ -71,6 +72,17 @@ async function (request) {
             value.IsRestricted || value.RightsManagementLicenseData)) {
             const {__type, ItemId, ConversationId} = value;
             return {__type, ItemId, ConversationId, IsRightsManaged: true};
+        }
+        if (key === "Attachments") {
+            if (!readsMessages || !Array.isArray(value)) return undefined;
+            return value.slice(0, 100).map(a => ({Name:a?.Name, Size:a?.Size, IsInline:a?.IsInline}));
+        }
+        if (key === "ToRecipients" || key === "CcRecipients") {
+            if (!readsMessages || !Array.isArray(value)) return undefined;
+            return value.slice(0, 100).map(r => {
+                const {Name,EmailAddress} = r?.Mailbox ?? r ?? {};
+                return {Name, EmailAddress};
+            });
         }
         // Only complete, bounded HTML on an ordinary message may reach
         // the Rust text extractor. Never parse markup in the browser.

@@ -24,6 +24,7 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     OpenInbox,
+    SetRead(outlook_web::SetRead),
     More,
     Thread(ConversationId),
     Message(ConversationId, ItemId),
@@ -59,6 +60,7 @@ impl Mode {
 
     pub fn permits(&self, action: &Action) -> bool {
         match action {
+            Action::SetRead(_) => !self.startup_page && self.access.lists == Access::Verified,
             Action::OpenInbox => self.startup_page && self.access.lists != Access::Unavailable,
             Action::More => !self.startup_page && self.access.lists == Access::Verified,
             Action::Thread(_) => self.access.threads != Access::Unavailable,
@@ -286,6 +288,7 @@ impl Source {
         let mut status = "Up to date";
         let current = || cancel.current(request.serial);
         match &request.action {
+            Action::SetRead(_) => return Err(Error::Protocol), // Never enter the retry loop.
             Action::OpenInbox => {
                 let page = self.page(&request.folder, &Position::Offset(0))?;
                 outcome = mail.replace_page(page.rows, page.next);
@@ -548,7 +551,7 @@ fn run(
     let mut confirmed_recheck = false;
     let mut confirmed_text = false;
     while !cancel.stop.load(Ordering::Acquire) {
-        let request = match commands.recv_timeout(Duration::from_millis(100)) {
+        let mut request = match commands.recv_timeout(Duration::from_millis(100)) {
             Ok(request) => request,
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {
@@ -576,6 +579,41 @@ fn run(
         let scenario = config.map(|c| c.scenario);
         if scenario == Some(Scenario::Slow) && !cancel.pause(id, 100) {
             continue;
+        }
+        // A write is dispatched at most once. Only reconciliation reads
+        // may enter the retry loop below, even after an ambiguous result.
+        let mut written = None;
+        if let Action::SetRead(change) = &request.action {
+            let Source::Browser(session) = &mut source else {
+                let _ = updates.send_blocking(Update::Stale(id, "Changes unavailable offline"));
+                continue;
+            };
+            if !mode.permits(&request.action) || !mail.select_folder(&request.folder) {
+                return Err(Error::Identity);
+            }
+            match session.set_read(&mail, change) {
+                Ok(()) | Err(Error::WriteUnconfirmed) => {}
+                Err(
+                    Error::Checkpoint
+                    | Error::Protocol
+                    | Error::ReadUnavailable
+                    | Error::Offline
+                    | Error::Http(_),
+                ) => {
+                    let _ = updates.send_blocking(Update::Limited(
+                        id,
+                        session.capabilities(),
+                        "Message could not be updated. Refresh and try again.",
+                    ));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+            if mail.thread(&change.conversation).is_some() {
+                mail.thread_mut(change.conversation.clone()).sync_state = None;
+            }
+            written = Some(change.clone());
+            request.action = Action::Refresh(Some(change.conversation.clone()));
         }
         for attempt in 0..3 {
             if !cancel.current(id) {
@@ -660,6 +698,15 @@ fn run(
                     updates.send_blocking(Update::Stale(id, "Storage error · Showing last sync"));
                 break;
             }
+            let status = if let Some(change) = &written {
+                if change.confirmed(&candidate) {
+                    "Read status updated"
+                } else {
+                    "Could not confirm the change. Check the refreshed mailbox."
+                }
+            } else {
+                status
+            };
             let refreshed = candidate.synced_at != mail.synced_at;
             mail = candidate;
             if config.is_none() {
@@ -822,6 +869,7 @@ pub fn description(state: State) -> &'static str {
                 "Outlook did not finish opening the mailbox. Try reconnecting."
             }
             Error::InteractionRequired => "Sign in with Microsoft to open your mailbox.",
+            Error::WriteUnconfirmed => "Could not confirm the change. Refresh to check its status.",
             Error::ReadUnavailable => "This read is unavailable in the current session.",
             Error::RecheckFailed => "Mailbox verification could not finish. Reconnect when online.",
             Error::Cancelled => "Read cancelled.",

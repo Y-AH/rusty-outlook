@@ -5,6 +5,8 @@ date: 2026-12-20
 
 # Reuse the browser's own application authorization for typed reads
 
+[ADR 0012](0012-mailbox-actions.md) extends this transport to typed mailbox actions.
+
 ## Context
 
 The [Firefox comparison](../contracts/outlook-web.md#firefox-comparison-on-2026-12-20)

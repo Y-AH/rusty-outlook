@@ -22,6 +22,13 @@ Keep that process running while using mail. Close the native window to quit
 and retain browser-managed sign-in state. **Sign out locally** removes only
 the dedicated profile. It does not revoke other Microsoft sessions.
 
+Select folders and conversations to read mail. Scroll to load older messages.
+Use **Refresh** or **F5** for an immediate update. **Account** shows the
+signed-in address and session settings. Mark a single message read or unread
+in its header. The conversation toolbar applies to the current folder.
+Automatic marking is off by default. Read receipts are suppressed. These
+write paths have offline test coverage and await live acceptance.
+
 The app checks the primary mailbox identity before showing mail. Message text
 is rendered locally with [remote content blocked](docs/adr/0003-remote-content.md).
 Mail is held in memory. Your account policy determines whether sign-in

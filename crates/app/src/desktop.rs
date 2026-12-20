@@ -1,3 +1,4 @@
+mod actions;
 mod instance;
 mod reading;
 
@@ -127,6 +128,7 @@ pub fn run(config: Option<Config>) -> ExitCode {
                         LIGHT
                     },
                     auto_page: true,
+                    auto_read: false,
                     account_menu: false,
                     expanded: false,
                     compact: false,
@@ -185,6 +187,7 @@ struct Position {
 
 struct Reader {
     auto_page: bool,
+    auto_read: bool,
     account_menu: bool,
     expanded: bool,
     colors: Palette,
@@ -243,6 +246,7 @@ impl Reader {
             config.scenario = Scenario::Ready;
         }
         self.expanded = false;
+        self.auto_read = false;
         self.worker = None;
         self.account_menu = false;
         self.auto_page = true;
@@ -275,6 +279,8 @@ impl Reader {
                         }
                         let first = reader.model.mail.is_none();
                         let selected = reader.selected_id();
+                        let just_opened = matches!(reader.model.pending, Some(Action::Thread(_)))
+                            && matches!(&update, live::Update::Snapshot{serial,..} if *serial == reader.model.serial);
                         let opening = reader.model.pending == Some(Action::OpenInbox);
                         let rejected_thread =
                             matches!(reader.model.pending, Some(Action::Thread(_)))
@@ -305,6 +311,9 @@ impl Reader {
                             } else {
                                 reader.restore_selection(selected);
                             }
+                            if just_opened {
+                                reader.auto_mark(cx);
+                            }
                             if first && reader.model.mode.startup_page {
                                 reader.request(Action::OpenInbox, cx);
                             } else if (opening || rejected_thread) && reader.model.pending.is_none()
@@ -326,7 +335,20 @@ impl Reader {
         cx.notify();
     }
 
+    fn cancel_connect(&mut self, cx: &mut Context<Self>) {
+        if self.model.state != Some(State::AwaitingInteraction) {
+            return;
+        }
+        self.model.reset(State::SignedOut);
+        self.model.status = "Connection cancelled. The browser profile has been kept.";
+        self.worker = None;
+        cx.notify();
+    }
+
     fn sign_out(&mut self, cx: &mut Context<Self>) {
+        if self.writing() {
+            return;
+        }
         if self.signing_out || self.config.is_some() {
             return;
         }
@@ -394,7 +416,7 @@ impl Reader {
     }
 
     fn request(&mut self, action: Action, cx: &mut Context<Self>) {
-        if !self.model.mode.permits(&action) {
+        if self.writing() || !self.model.mode.permits(&action) {
             return;
         }
         if self.model.pending.as_ref() == Some(&action) {
@@ -408,6 +430,9 @@ impl Reader {
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.writing() {
+            return;
+        }
         if let Some(worker) = &self.worker
             && self.model.pending.take().is_some()
         {
@@ -433,6 +458,9 @@ impl Reader {
     }
 
     fn select_folder(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.writing() {
+            return;
+        }
         if self.model.mode.startup_page {
             return;
         }
@@ -478,11 +506,15 @@ impl Reader {
     }
 
     fn select_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.writing() {
+            return;
+        }
         let Some(row) = self.folder().rows().get(index) else {
             return;
         };
         let id = row.id.clone();
-        if self.selected != Some(index) {
+        let changed = self.selected != Some(index);
+        if changed {
             self.expanded = false;
             self.body_scroll = ScrollHandle::new();
             if matches!(
@@ -497,6 +529,8 @@ impl Reader {
             .scroll_to_item(index, ScrollStrategy::Nearest);
         if self.model.pending != Some(Action::OpenInbox) && self.mail().thread(&id).is_none() {
             self.load_selected(cx);
+        } else if changed {
+            self.auto_mark(cx);
         }
         cx.notify();
     }
@@ -540,10 +574,29 @@ impl Reader {
             window.remove_window();
             return;
         }
+        if !event.is_held
+            && key.modifiers.control
+            && !key.modifiers.alt
+            && !key.modifiers.shift
+            && !key.modifiers.platform
+            && self.model.mail.is_some()
+            && matches!(key.key.as_str(), "q" | "u")
+        {
+            self.mark(
+                outlook_web::ReadScope::ConversationInFolder,
+                key.key == "q",
+                cx,
+            );
+            return;
+        }
         if key.modifiers != Default::default() {
             return;
         }
         if self.model.mail.is_none() {
+            if key.key == "escape" && self.model.state == Some(State::AwaitingInteraction) {
+                self.cancel_connect(cx);
+                return;
+            }
             if key.key == "enter" && self.model.state != Some(State::AwaitingInteraction) {
                 self.connect(cx);
             }
@@ -621,7 +674,9 @@ impl Reader {
         let Some(mail) = &self.model.mail else {
             return String::new();
         };
-        let status = if self.model.pending.is_some() {
+        let status = if self.writing() {
+            "Updating read status…"
+        } else if self.model.pending.is_some() {
             "Syncing…"
         } else {
             self.model.status
@@ -919,6 +974,27 @@ impl Render for Reader {
                         .gap_4()
                         .bg(rgb(self.colors.sidebar))
                         .child(div().truncate().flex_1().child(self.model.address.clone()))
+                        .when(
+                            self.model.mail.is_some() && !self.model.mode.startup_page,
+                            |d| {
+                                d.child(
+                                    div()
+                                        .id("auto-read")
+                                        .cursor_pointer()
+                                        .text_sm()
+                                        .text_color(rgb(self.colors.blue))
+                                        .child(if self.auto_read {
+                                            "Auto-read first message this session · On"
+                                        } else {
+                                            "Auto-read first message this session · Off"
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.auto_read = !this.auto_read;
+                                            cx.notify();
+                                        })),
+                                )
+                            },
+                        )
                         .child(
                             line()
                                 .id("sign-out")
@@ -981,6 +1057,21 @@ impl Render for Reader {
                         } else {
                             live::description(state)
                         })
+                        .when(
+                            self.config.is_none() && state == State::AwaitingInteraction,
+                            |d| {
+                                d.child(
+                                    div()
+                                        .id("cancel-connect")
+                                        .cursor_pointer()
+                                        .text_color(rgb(self.colors.blue))
+                                        .child("Cancel")
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.cancel_connect(cx)),
+                                        ),
+                                )
+                            },
+                        )
                         .when(unauthorized, |d| {
                             d.child(div().text_sm().text_color(rgb(self.colors.muted)).child(
                                 if self.config.is_some() {
@@ -1027,7 +1118,7 @@ impl Render for Reader {
                     .text_color(rgb(self.colors.muted))
                     .bg(rgb(self.colors.sidebar))
                     .child(div().flex_1().truncate().child(self.status()))
-                    .when(self.model.mail.is_some(), |d| {
+                    .when(self.model.mail.is_some() && !self.writing(), |d| {
                         d.child(
                             line()
                                 .id("refresh")

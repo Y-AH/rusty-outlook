@@ -80,6 +80,21 @@ replies from a superseded worker, including a pending Inbox. The
 partial retry and unread preservation with synthetic data. Live effects
 are still unverified.
 
+## Read state and message details
+
+Message actions target one eligible non-draft message in the active folder.
+Conversation actions affect that conversation in the active folder. Use
+Ctrl+Q for read and Ctrl+U for unread. Account can opt in to marking the
+first displayed message on opening a thread, for this session only. Require
+complete readable text and a known unread message in this folder. A preview,
+background refresh or missing flag never triggers a write. Suppress receipts.
+Rebuild the active prefix, counts and selected thread after a change.
+Check the returned item state or folder-local summary before reporting success.
+
+When supplied, show sender address, To, Cc and attachment names, sizes and
+inline status. Treat them as inert display metadata. Retain them across
+partial updates in memory. They do not enable downloading or opening a file.
+
 ## Synthetic persistence and synchronization
 
 The worker stages the requested folder, page and optional selected thread on

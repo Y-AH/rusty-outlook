@@ -34,6 +34,7 @@ fn row(
 
 fn message(id: &str, folder: &str, sender: &str, text: &str) -> ItemUpdate {
     ItemUpdate {
+        details: Default::default(),
         received_at: None,
         id: id.parse().unwrap(),
         folder: Some(folder.parse().unwrap()),
@@ -306,6 +307,7 @@ fn load_threads(mail: &mut Mailbox) {
     }
     // A later response updates the preview without supplying a body.
     thread.merge([Ok(ItemUpdate {
+        details: Default::default(),
         id: "d1".parse().unwrap(),
         received_at: None,
         folder: None,
@@ -340,6 +342,7 @@ fn load_threads(mail: &mut Mailbox) {
         Err("p2".parse().unwrap()),
     ]);
     let invitation = ItemUpdate {
+        details: Default::default(),
         id: "g1".parse().unwrap(),
         received_at: None,
         folder: Some("inbox".parse().unwrap()),

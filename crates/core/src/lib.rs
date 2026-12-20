@@ -10,7 +10,9 @@ pub use id::{AccountId, ConversationId, FolderId, InternetMessageId, ItemId, Mai
 pub use mailbox::{
     Checkpoint, Conversation, Folder, FolderUpdate, Mailbox, PageOutcome, PageRequest, Position,
 };
-pub use thread::{Body, ConversationNode, Item, ItemUpdate, ReadingText, Thread};
+pub use thread::{
+    Attachment, Body, ConversationNode, Item, ItemUpdate, MessageDetails, ReadingText, Thread,
+};
 
 /// An omitted field in a partial response leaves earlier data intact.
 #[derive(Debug, Clone, Default)]

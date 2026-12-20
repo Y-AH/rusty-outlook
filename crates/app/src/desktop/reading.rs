@@ -23,7 +23,13 @@ impl Reader {
         local_time(time, "%Y-%m-%d · %H:%M")
     }
 
-    fn message(&self, thread: Option<&Thread>, item: &Item) -> Div {
+    fn message(
+        &self,
+        thread: Option<&Thread>,
+        item: &Item,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let sender = item.sender.as_deref().unwrap_or("Unknown sender");
         let folder = item.folder.as_ref().and_then(|id| self.mail().folder(id));
         let parent = thread
@@ -80,6 +86,33 @@ impl Reader {
                             }),
                     ),
             )
+            .when_some(
+                item.details.from.as_ref().filter(|a| a.as_str() != sender),
+                |d, a| d.child(self.detail(single_line(a)).truncate()),
+            )
+            .children(
+                [("To", &item.details.to), ("Cc", &item.details.cc)]
+                    .into_iter()
+                    .filter_map(|(label, people)| {
+                        let people = people.as_ref().filter(|v| !v.is_empty())?;
+                        Some(
+                            self.detail(format!("{label}  {}", single_line(&people.join(", "))))
+                                .truncate(),
+                        )
+                    }),
+            )
+            .children(item.details.attachments.iter().flatten().map(|a| {
+                let size = a
+                    .size
+                    .map(|n| format!(" · {} KB", n.div_ceil(1024)))
+                    .unwrap_or_default();
+                let kind = if a.inline { "Inline" } else { "Attachment" };
+                self.detail(format!("{kind}  {}{size}", single_line(&a.name)))
+                    .truncate()
+            }))
+            .when(thread.is_some() && item.details.is_read.is_some(), |d| {
+                d.child(self.message_action(index, item, cx))
+            })
             .when_some(note, |d, label| d.child(self.detail(label.into())))
             .child(
                 div()
@@ -171,7 +204,7 @@ impl Reader {
                     .gap_4()
                     .map(|d| {
                         if let Some(InboxMessage::Open(item)) = single {
-                            return d.child(self.message(None, item));
+                            return d.child(self.message(None, item, 0, cx));
                         }
                         d.child(
                             line()
@@ -238,6 +271,7 @@ impl Reader {
             .flex_1()
             .min_w_0()
             .child(self.reading_header(row, label))
+            .when(self.show_toolbar(), |d| d.child(self.toolbar(cx)))
             .when(
                 thread.items().iter().any(|i| i.alternate_text().is_some()),
                 |d| {
@@ -254,9 +288,9 @@ impl Reader {
                                     .text_sm()
                                     .text_color(rgb(self.colors.blue))
                                     .child(if self.expanded {
-                                        "Show unique text · H"
+                                        "Hide quoted history · H"
                                     } else {
-                                        "Show expanded text · H"
+                                        "Show quoted history · H"
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| this.toggle_text(cx))),
                             ),
@@ -289,7 +323,8 @@ impl Reader {
                         thread
                             .items()
                             .iter()
-                            .map(|item| self.message(Some(thread), item)),
+                            .enumerate()
+                            .map(|(index, item)| self.message(Some(thread), item, index, cx)),
                     )
                     .when(!thread.failed().is_empty(), |d| {
                         if self.model.mode.access.items == Access::Unavailable {

@@ -60,9 +60,28 @@ errors. Request shapes are deliberately smaller than the captures. The
 plaintext options, browser cookie authorization and server effects still need
 live checks. See [synthetic tests](../../crates/web/src/tests.rs).
 
-There is no generic URL, receipt, read-state update, draft, delivery,
-attachment, meeting or mutation operation. Sign-in and rendering boundaries
+There is no generic request, receipt, draft, delivery, attachment download or meeting operation. Sign-in and rendering boundaries
 are defined in [ADR 0004](../adr/0004-chromium-read-session.md).
+
+## Typed mailbox actions
+
+Reviewed existing offline evidence on 2026-12-20. The October compose capture
+showed an `UpdateItem` response with one successful item matching the target
+ID. The archived worker `owa.worker.8213.945cdbb7.js` passes a boolean into
+the IsRead field. Use version V2018_01_08, one SetItemField and one message
+ID, AlwaysOverwrite, SaveOnly and SuppressReadReceipts. Require a fresh
+GetItem matching the message, conversation and folder with the opposite
+read state. Reject drafts, protection flags and ambiguous responses.
+
+Two December `ApplyConversationAction` requests used SetReadState with
+ContextFolderId and receipt suppression. The archived
+`owa.worker.229.d3a7681d.js` passes an isRead boolean and omits
+ConversationLastSyncTime when messagesAsOf is absent. Use one conversation,
+always include the current folder and omit that unavailable timestamp.
+The action covers the conversation in that folder at dispatch time.
+Require one successful response and reconcile with the list. Both captures
+show marking read. The inverse is supported by the static boolean paths.
+Live mutation acceptance remains open. See [ADR 0012](../adr/0012-mailbox-actions.md).
 
 ## Startup authorization
 

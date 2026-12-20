@@ -35,8 +35,8 @@ describes contribution and verification boundaries.
 - [ADR 0008 — Read one Inbox message by explicit request](adr/0008-one-inbox-message.md)
 - [ADR 0009 — Extract inert text from authorized HTML bodies](adr/0009-inert-message-text.md)
 - [ADR 0010 — Reuse the browser's own application authorization for typed reads](adr/0010-browser-application-authorization.md)
-
 - [ADR 0011 — Launch a single native mail application](adr/0011-desktop-mail.md)
+- [ADR 0012 — Scope and reconcile mailbox actions](adr/0012-mailbox-actions.md)
 
 ## Contracts
 

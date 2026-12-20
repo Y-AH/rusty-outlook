@@ -17,10 +17,46 @@ pub enum ReadingText<'a> {
     Unavailable,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MessageDetails {
+    pub is_read: Option<bool>,
+    pub is_draft: Option<bool>,
+    pub from: Option<String>,
+    pub to: Option<Vec<String>>,
+    pub cc: Option<Vec<String>>,
+    pub attachments: Option<Vec<Attachment>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attachment {
+    pub name: String,
+    pub size: Option<u64>,
+    pub inline: bool,
+}
+
+impl MessageDetails {
+    fn merge(&mut self, update: Self) {
+        self.is_read = update.is_read.or(self.is_read);
+        self.is_draft = update.is_draft.or(self.is_draft);
+        for (old, new) in [(&mut self.to, update.to), (&mut self.cc, update.cc)] {
+            if new.is_some() {
+                *old = new;
+            }
+        }
+        if update.from.is_some() {
+            self.from = update.from;
+        }
+        if update.attachments.is_some() {
+            self.attachments = update.attachments;
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ItemUpdate {
     pub id: ItemId,
     pub folder: Option<FolderId>,
+    pub details: MessageDetails,
     pub sender: Option<String>,
     pub received_at: Option<SystemTime>,
     pub preview: Option<String>,
@@ -32,6 +68,7 @@ pub struct ItemUpdate {
 pub struct Item {
     pub id: ItemId,
     pub folder: Option<FolderId>,
+    pub details: MessageDetails,
     pub sender: Option<String>,
     pub received_at: Option<SystemTime>,
     pub preview: Option<String>,
@@ -159,6 +196,7 @@ impl Thread {
                         None => self.items.push_mut(Item {
                             id: update.id,
                             folder: None,
+                            details: MessageDetails::default(),
                             sender: None,
                             received_at: None,
                             preview: None,
@@ -166,6 +204,7 @@ impl Thread {
                             normalized_body: None,
                         }),
                     };
+                    item.details.merge(update.details);
                     if let Some(folder) = update.folder {
                         item.folder = Some(folder);
                     }

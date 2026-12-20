@@ -86,16 +86,22 @@ impl Read<'_> {
                 )
             }
         };
-        json!({
-            "action":action,"path":format!("/owa/service.svc?action={action}&app=Mail"),
-            "body":{"__type":format!("{action}JsonRequest:#Exchange"),
-                "Header":{"__type":"JsonRequestHeaders:#Exchange","RequestServerVersion":version,
-                    "TimeZoneContext":{"__type":"TimeZoneContext:#Exchange",
-                        "TimeZoneDefinition":{"__type":"TimeZoneDefinitionType:#Exchange","Id":"UTC"}}},
-                "Body":body}
-        })
+        service_request(action, version, body)
     }
 }
+
+fn service_request(action: &str, version: &str, body: Value) -> Value {
+    json!({
+        "action":action,"path":format!("/owa/service.svc?action={action}&app=Mail"),
+        "body":{"__type":format!("{action}JsonRequest:#Exchange"),
+            "Header":{"__type":"JsonRequestHeaders:#Exchange","RequestServerVersion":version,
+                "TimeZoneContext":{"__type":"TimeZoneContext:#Exchange",
+                    "TimeZoneDefinition":{"__type":"TimeZoneDefinitionType:#Exchange","Id":"UTC"}}},
+            "Body":body}
+    })
+}
+
+mod read_state;
 
 fn item_shape() -> Value {
     json!({"__type":"ItemResponseShape:#Exchange","BaseShape":"IdOnly",
@@ -505,6 +511,46 @@ fn protected(value: &Value) -> bool {
     .any(|key| !value[key].is_null() && value[key] != false)
 }
 
+fn details(item: &Value) -> outlook_core::MessageDetails {
+    let recipients = |key: &str| {
+        item[key].as_array().map(|values| {
+            values
+                .iter()
+                .take(100)
+                .filter_map(|r| {
+                    let address = r["EmailAddress"].as_str();
+                    match (r["Name"].as_str(), address) {
+                        (Some(n), Some(a)) if n != a => Some(format!("{n} <{a}>")),
+                        (name, address) => address.or(name).map(String::from),
+                    }
+                })
+                .collect()
+        })
+    };
+    outlook_core::MessageDetails {
+        is_read: item["IsRead"].as_bool(),
+        is_draft: item["IsDraft"].as_bool(),
+        from: item["From"]["Mailbox"]["EmailAddress"]
+            .as_str()
+            .map(String::from),
+        to: recipients("ToRecipients"),
+        cc: recipients("CcRecipients"),
+        attachments: item["Attachments"].as_array().map(|values| {
+            values
+                .iter()
+                .take(100)
+                .filter_map(|a| {
+                    Some(outlook_core::Attachment {
+                        name: a["Name"].as_str()?.into(),
+                        size: a["Size"].as_u64(),
+                        inline: a["IsInline"].as_bool().unwrap_or(false),
+                    })
+                })
+                .collect()
+        }),
+    }
+}
+
 fn append_item(messages: &mut Messages, item: &Value, requested: &ConversationId) -> Result<()> {
     if !item["ConversationId"].is_null()
         && id::<ConversationId>(&item["ConversationId"])? != *requested
@@ -521,6 +567,7 @@ fn append_item(messages: &mut Messages, item: &Value, requested: &ConversationId
     messages.truncated |=
         item["UniqueBody"]["IsTruncated"] == true || item["NormalizedBody"]["IsTruncated"] == true;
     messages.items.push(ItemUpdate {
+        details: details(item),
         id: id(&item["ItemId"])?,
         folder: if item["ParentFolderId"].is_null() {
             None
@@ -619,4 +666,27 @@ pub(super) fn inbox_message(
 pub(super) fn has_text(item: &ItemUpdate) -> bool {
     matches!(item.unique_body, Change::Set(Body::Text(_)))
         || matches!(item.normalized_body, Change::Set(Body::Text(_)))
+}
+
+pub(super) fn check_target(
+    data: &Value,
+    key: &ItemId,
+    folder: &FolderId,
+    conversation: &ConversationId,
+    read: bool,
+) -> Result<()> {
+    let [item] = array(&single(data)?["Items"])? else {
+        return Err(Error::Protocol);
+    };
+    if item["__type"] != "Message:#Exchange"
+        || protected(item)
+        || id::<ItemId>(&item["ItemId"])? != *key
+        || id::<FolderId>(&item["ParentFolderId"])? != *folder
+        || id::<ConversationId>(&item["ConversationId"])? != *conversation
+        || item["IsDraft"] != false
+        || item["IsRead"] != !read
+    {
+        return Err(Error::Checkpoint);
+    }
+    Ok(())
 }

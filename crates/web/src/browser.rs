@@ -541,7 +541,11 @@ impl Browser {
     }
 
     fn fetch(&mut self, read: Read<'_>, check: fn(u64) -> Result<()>) -> Result<Value> {
-        let request = attach_auth(read.request(), self.auth.as_ref());
+        self.dispatch(read.request(), check)
+    }
+
+    fn dispatch(&mut self, request: Value, check: fn(u64) -> Result<()>) -> Result<Value> {
+        let request = attach_auth(request, self.auth.as_ref());
         let mut result = self.call(
             "Runtime.callFunctionOn",
             json!({
@@ -567,6 +571,14 @@ impl Browser {
 }
 
 impl Transport for Browser {
+    fn write_read_state(
+        &mut self,
+        change: &crate::SetRead,
+        folder: &outlook_core::FolderId,
+    ) -> Result<Value> {
+        self.dispatch(change.request(folder), status)
+    }
+
     fn startup(&mut self) -> Result<Startup> {
         if self.context == 0 {
             // Resume through the mail bootstrap itself. A fresh /owa/ probe
@@ -791,6 +803,12 @@ mod tests {
             item["NormalizedBody"] = json!({"BodyType":"Text","Value":"withhold"});
             let replies = json!([
                 ["GetItem", protected],
+                [
+                    "UpdateItem",
+                    crate::tests::single(
+                        json!({"__type":"UpdateItemResponseMessage:#Exchange","Items":[{"ItemId":{"Id":"three"}}]})
+                    )
+                ],
                 ["StartupData", settings],
                 ["StartupData", settings],
                 ["FindConversation", page()],
@@ -815,6 +833,11 @@ mod tests {
                             || options.credentials !== 'same-origin' || options.method !== 'POST'
                             || options.cache !== 'no-store' || options.referrerPolicy !== 'no-referrer'
                             || options.headers.Action !== action || path !== expected) throw Error();
+                        if (action === "UpdateItem") {
+                            const body = JSON.parse(options.body).Body;
+                            if (!body.SuppressReadReceipts || body.MessageDisposition !== "SaveOnly" ||
+                                body.ItemChanges[0].Updates[0].Item.IsRead !== false) throw Error();
+                        }
                         return new Response(JSON.stringify(data));
                     };
                 }"#
@@ -825,6 +848,15 @@ mod tests {
             let item = &data["Body"]["ResponseMessages"]["Items"][0]["Items"][0];
             assert_eq!(item["IsRightsManaged"], true);
             assert!(item["NormalizedBody"].is_null() && item["Preview"].is_null());
+            let mark = crate::SetRead {
+                conversation: "Ab".parse().unwrap(),
+                scope: crate::ReadScope::Message("three".parse().unwrap()),
+                read: false,
+            };
+            let reply = browser
+                .write_read_state(&mark, &"In".parse().unwrap())
+                .unwrap();
+            mark.validate_result(&reply).unwrap();
             let data = browser.read(Read::Startup).unwrap();
             assert!(data["owaUserConfig"]["unrelated"].is_null());
             let (mut service, inbox) = crate::Service::connect(browser).unwrap();

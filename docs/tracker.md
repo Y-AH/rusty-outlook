@@ -187,7 +187,7 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 | 3. Native reader | Live Inbox displayed | Physical GNOME scaling, accessibility and full thread display remain to be checked. |
 | 4. Reading and attachments | In progress | Plain text and preview fallback work offline. Verify isolated rendering, inline resources, downloads and search. |
 | Initial live reading | Complete | Continue daily-use work under ADR 0011. |
-| 5. Mailbox actions | Planned | Confirm scope and reconciliation for each operation. |
+| 5. Mailbox actions | Read state tested offline | Typed item and folder-local thread read/unread, preflight, suppressed receipts and no replay. Verify with disposable mail. |
 | 6. Compose | Planned | Verify draft recovery and controlled delivery. |
 | 7. Calendar | Planned | Verify range reads, recurring events and authorized responses separately. |
 | 8. Desktop and packaging | Planned | Measure a clean install, restart, resource use and notifications. |
