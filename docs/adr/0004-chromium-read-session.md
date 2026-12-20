@@ -6,7 +6,9 @@ date: 2026-12-16
 # Isolate Chromium and admit only typed mailbox reads
 
 [ADR 0006](0006-browser-inbox-previews.md) amends the startup POST rule below.
-All other browser and read restrictions remain in force.
+[ADR 0010](0010-browser-application-authorization.md) permits the verified
+startup POST's in-memory application authorization headers to accompany the
+typed same-origin reads. All other browser and read restrictions remain in force.
 
 ## Context
 

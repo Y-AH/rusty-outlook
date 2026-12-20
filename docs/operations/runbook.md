@@ -115,9 +115,10 @@ account owner handles interactive sign-in. Stop on a policy refusal.
    identity check. Stop on a new login requirement or unexpected account.
    For a preview-only check, stop here. Closing the reader retains the
    managed profile. Perform restart or sign-out only when separately intended.
-4. Both thread and item requests [returned HTTP 401](../contracts/outlook-web.md#independent-read-checks-on-2026-12-20)
-   on the tested account. Leave these operations disabled unless the
-   authorization situation changes. For a separately authorized test
+4. The typed reads now reuse the browser startup POST's own application
+   authorization in memory under [ADR 0010](../adr/0010-browser-application-authorization.md).
+   If a legacy session still receives HTTP 401, leave the refused operation
+   disabled for that session. On a separately authorized test
    use a controlled unread message. If **Open one
    Inbox message** appears on its preview, **F7** requests only that item.
    A successful read shows **Inbox message only**. Check for **Item body

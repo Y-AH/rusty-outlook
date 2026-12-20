@@ -23,8 +23,8 @@ supports a status change. Keep live verification separate from local tests.
 | C04 | Native provider and session lifecycle | Restart reached previews | At `3602f00` the same managed profile reached the verified Inbox again. Prompt-free resume, expiry and sign-out remain pending. |
 | S01 | Synthetic persistence | Tested offline | `7f62745` and `d658ca4`. [Store tests](../crates/store/src/tests.rs) cover migrations from v1, v2 and v3, rollback, invalid checkpoints, replay, body representations and isolation. |
 | D03 | Reader navigation and recovery | Tested offline | `42c93ab` and `eff8873`. Both continuation styles, restart, responsive layouts, themes, Arabic and English, selection and scroll retention exercised under nested Xwayland. |
-| C05 | Independent read checks from the initial Inbox | Thread refused live | [GetConversationItems returned HTTP 401](contracts/outlook-web.md#independent-read-checks-on-2026-12-20). The automatic mailbox identity check passed. |
-| C06 | One identified Inbox message | Item refused live | At `012b6a4` the [separate message read](adr/0008-one-inbox-message.md) returned HTTP 401. Identity verification passed. |
+| C05 | Independent read checks from the initial Inbox | Browser auth reuse implemented; live retest pending | [ADR 0010](adr/0010-browser-application-authorization.md) reuses the verified browser startup POST's own application authorization. Earlier GetConversationItems HTTP 401 evidence is retained below. |
+| C06 | One identified Inbox message | Browser auth reuse implemented; live retest pending | At `012b6a4` the [separate message read](adr/0008-one-inbox-message.md) returned HTTP 401 before [ADR 0010](adr/0010-browser-application-authorization.md). |
 | D04 | Reply context and expanded text | Tested offline | [Reading pane](../crates/app/src/desktop/reading.rs) and [reader checks](operations/runbook.md#check-the-desktop-reader). |
 | D05 | Multiline Inbox previews | Tested offline | Reproduced vertically clipped subjects with synthetic CRLF text. Inspected corrected rows, wrapping subjects and selection on resize across 680–2560 px, light and dark themes and Arabic text. |
 

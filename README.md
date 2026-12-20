@@ -10,9 +10,11 @@ The default demo runs in memory. An opt-in SQLite demo supports restart.
 The experimental connection uses a dedicated Chromium profile. In the
 [live check](docs/tracker.md#connection-check-on-2026-12-20) the reader
 verified a primary mailbox and displayed folder counts and the initial
-Inbox previews from startup. [Independent thread and message reads](docs/contracts/outlook-web.md#comparison-with-successful-outlook-web-reads)
-returned HTTP 401 while the mailbox identity check passed. Independent
-lists, paging and server-side effects remain unverified.
+Inbox previews from startup. [ADR 0010](docs/adr/0010-browser-application-authorization.md)
+now reuses the browser startup read's own in-memory application authorization
+for typed service reads, matching the `Authorization` observed on all 46
+Firefox Outlook service requests. Independent lists, paging, threads and
+messages still need a live account retest.
 
 ## Run locally
 

@@ -5,6 +5,10 @@ date: 2026-12-20
 
 # Accept one browser-originated startup read for Inbox previews
 
+[ADR 0010](0010-browser-application-authorization.md) adds the verified
+startup POST's in-memory application authorization headers to the typed
+same-origin reads.
+
 ## Context
 
 The [cookie-only handoff](0004-chromium-read-session.md) reported HTTP 401

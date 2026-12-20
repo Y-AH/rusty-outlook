@@ -34,6 +34,7 @@ describes contribution and verification boundaries.
 - [ADR 0007 — Check each independent read under the original session](adr/0007-independent-read-checks.md)
 - [ADR 0008 — Read one Inbox message by explicit request](adr/0008-one-inbox-message.md)
 - [ADR 0009 — Extract inert text from authorized HTML bodies](adr/0009-inert-message-text.md)
+- [ADR 0010 — Reuse the browser's own application authorization for typed reads](adr/0010-browser-application-authorization.md)
 
 ## Contracts
 

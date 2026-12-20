@@ -8,12 +8,93 @@ use url::Url;
 
 use crate::navigation::{
     Destination, START, boot_policy, callback, denied, destination, handoff, landing,
+    outlook_origin,
 };
 use crate::{Error, Read, Result, Startup, Transport, pipe::Pipe, profile::Profile, wire};
 
 const LANDING: &str = "<!doctype html><meta charset=utf-8><title>Rusty Outlook</title><p>Rusty Outlook is checking this session. Keep this window open while using the native reader.</p>";
 const INERT_POLICY: &str =
     "default-src 'none'; connect-src 'self'; base-uri 'none'; form-action 'none'";
+const SERVICE_PREFER: &str =
+    r#"IdType="ImmutableId", exchange.behavior="IncludeThirdPartyOnlineMeetingProviders""#;
+
+#[derive(Clone, PartialEq, Eq)]
+struct SessionAuth {
+    origin: String,
+    authorization: String,
+    anchor: Option<String>,
+    session: Option<String>,
+    client_version: Option<String>,
+}
+
+fn visible(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && value.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
+// Copy only the application authorization and routing context that the
+// browser itself attached to the verified startup POST. Keep it in memory
+// for this origin and session only. Never log, persist or transfer it.
+fn capture_auth(request: &Value, url: &str) -> Option<SessionAuth> {
+    let url = Url::parse(url).ok()?;
+    if !outlook_origin(&url) {
+        return None;
+    }
+    let headers = request["headers"].as_object()?;
+    let header = |name: &str| -> Option<Option<&str>> {
+        let mut values = headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+        let (_, value) = values.next()?;
+        if values.next().is_some() {
+            return None;
+        }
+        Some(value.as_str())
+    };
+    let authorization = header("Authorization")??;
+    let token = authorization.strip_prefix("Bearer ")?;
+    if !(16..=64 * 1024).contains(&token.len()) || !visible(token, 64 * 1024) {
+        return None;
+    }
+    let optional = |name: &str, max: usize| -> Option<String> {
+        header(name)?
+            .filter(|value| visible(value, max))
+            .map(String::from)
+    };
+    Some(SessionAuth {
+        origin: url.origin().ascii_serialization(),
+        authorization: authorization.into(),
+        anchor: optional("X-AnchorMailbox", 1024),
+        session: optional("X-OWA-SessionId", 256),
+        client_version: optional("X-Client-Version", 64),
+    })
+}
+
+fn attach_auth(mut request: Value, auth: Option<&SessionAuth>) -> Value {
+    let Some(auth) = auth else {
+        return request;
+    };
+    request["origin"] = Value::String(auth.origin.clone());
+    if !request["headers"].is_object() {
+        request["headers"] = json!({});
+    }
+    let headers = request["headers"].as_object_mut().expect("headers object");
+    headers.insert(
+        "Authorization".into(),
+        Value::String(auth.authorization.clone()),
+    );
+    headers.insert("Prefer".into(), Value::String(SERVICE_PREFER.into()));
+    headers.insert("X-Req-Source".into(), json!("Mail"));
+    if let Some(value) = &auth.anchor {
+        headers.insert("X-AnchorMailbox".into(), Value::String(value.clone()));
+    }
+    if let Some(value) = &auth.session {
+        headers.insert("X-OWA-SessionId".into(), Value::String(value.clone()));
+    }
+    if let Some(value) = &auth.client_version {
+        headers.insert("X-Client-Version".into(), Value::String(value.clone()));
+    }
+    request
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Navigation {
@@ -28,6 +109,7 @@ pub(super) struct Browser {
     pipe: Pipe,
     session: String,
     context: u64,
+    auth: Option<SessionAuth>,
 }
 
 fn field(data: &Value, key: &str) -> Result<String> {
@@ -104,6 +186,7 @@ impl Browser {
             pipe,
             session,
             context: 0,
+            auth: None,
         })
     }
 
@@ -112,6 +195,8 @@ impl Browser {
     }
 
     fn sign_in(&mut self, mode: Navigation) -> Result<Option<Startup>> {
+        // Never reuse authorization across a new navigation or account check.
+        self.auth = None;
         let interactive = mode != Navigation::Resume;
         let (start, synthetic) = match mode {
             Navigation::Resume => (START, false),
@@ -217,6 +302,7 @@ impl Browser {
                                     self.block(request)?;
                                     return Err(Error::StartupRequest(check));
                                 }
+                                self.auth = capture_auth(&p["request"], url);
                                 startup = Some(self.receive_startup(request, &main_frame)?);
                             }
                             nav = self.pipe.send(
@@ -401,12 +487,13 @@ impl Browser {
     }
 
     fn fetch(&mut self, read: Read<'_>, check: fn(u64) -> Result<()>) -> Result<Value> {
+        let request = attach_auth(read.request(), self.auth.as_ref());
         let mut result = self.call(
             "Runtime.callFunctionOn",
             json!({
                 "functionDeclaration":include_str!("read.js"),
                 "executionContextId":self.context,
-                "arguments":[{"value":read.request()}],"awaitPromise":true,"returnByValue":true,
+                "arguments":[{"value":request}],"awaitPromise":true,"returnByValue":true,
             }),
         )?;
         let reply = &mut result["result"]["value"];
@@ -483,6 +570,79 @@ fn decode_startup(response: &Value) -> Result<Startup> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captures_only_validated_browser_session_authorization_for_outlook() {
+        let request = json!({"headers":{
+            "authorization":"Bearer synthetic-token-0123456789",
+            "x-anchormailbox":"smtp:alex@example.invalid",
+            "x-owa-sessionid":"11111111-1111-1111-1111-111111111111",
+            "x-client-version":"20261211008.07"
+        }});
+        let url = "https://outlook.cloud.microsoft/owa/startupdata.ashx?app=Mail";
+        let auth = capture_auth(&request, url).unwrap();
+        assert_eq!(auth.origin, "https://outlook.cloud.microsoft");
+        assert_eq!(auth.authorization, "Bearer synthetic-token-0123456789");
+        assert_eq!(auth.anchor.as_deref(), Some("smtp:alex@example.invalid"));
+        assert_eq!(
+            auth.session.as_deref(),
+            Some("11111111-1111-1111-1111-111111111111")
+        );
+        assert_eq!(auth.client_version.as_deref(), Some("20261211008.07"));
+
+        assert!(capture_auth(&request, "https://example.invalid/owa/").is_none());
+        for authorization in [
+            "",
+            "Basic abcdefghijklmnop",
+            "Bearer ",
+            "Bearer short",
+            "Bearer valid-token\r\nX-Evil: yes",
+            "Bearer two parts",
+        ] {
+            let mut bad = request.clone();
+            bad["headers"]["authorization"] = json!(authorization);
+            assert!(capture_auth(&bad, url).is_none(), "{authorization:?}");
+        }
+        let mut duplicate = request.clone();
+        duplicate["headers"]["Authorization"] = duplicate["headers"]["authorization"].clone();
+        assert!(capture_auth(&duplicate, url).is_none());
+    }
+
+    #[test]
+    fn copies_browser_authorization_headers_onto_typed_reads_only_in_memory() {
+        let auth = SessionAuth {
+            origin: "https://outlook.cloud.microsoft".into(),
+            authorization: "Bearer synthetic-token-0123456789".into(),
+            anchor: Some("smtp:alex@example.invalid".into()),
+            session: Some("11111111-1111-1111-1111-111111111111".into()),
+            client_version: Some("20261211008.07".into()),
+        };
+        let request = attach_auth(
+            Read::Thread(&"Ab".parse().unwrap(), None).request(),
+            Some(&auth),
+        );
+        assert_eq!(request["origin"], "https://outlook.cloud.microsoft");
+        assert_eq!(
+            request["headers"]["Authorization"],
+            "Bearer synthetic-token-0123456789"
+        );
+        assert_eq!(
+            request["headers"]["X-AnchorMailbox"],
+            "smtp:alex@example.invalid"
+        );
+        assert_eq!(request["headers"]["X-Req-Source"], "Mail");
+        assert_eq!(request["headers"]["Prefer"], SERVICE_PREFER);
+        assert!(request["headers"]["X-OWA-SessionId"].is_string());
+        assert!(request["headers"]["X-Client-Version"].is_string());
+        assert_eq!(
+            read_request_without_auth(Read::Thread(&"Ab".parse().unwrap(), None)),
+            Read::Thread(&"Ab".parse().unwrap(), None).request()
+        );
+    }
+
+    fn read_request_without_auth(read: Read<'_>) -> Value {
+        attach_auth(read.request(), None)
+    }
 
     #[test]
     fn startup_body_must_be_json_with_a_bounded_inbox() {

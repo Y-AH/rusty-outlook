@@ -1,7 +1,10 @@
 // Called only in the isolated world on the inert landing document. No DOM,
-// browser storage, authorization headers, cookie export or redirect following.
+// browser storage, cookie export, redirect following or credential logging.
+// The adapter may supply the browser session's own in-memory application
+// authorization and routing headers for this same origin and session only.
 async function (request) {
     if (!["https://outlook.office.com","https://outlook.cloud.microsoft"].includes(location.origin)) return {invalidOrigin: true};
+    if (request.origin && location.origin !== request.origin) return {invalidOrigin: true};
     const signal = AbortSignal.timeout(20000);
     let response;
     try {
@@ -10,7 +13,9 @@ async function (request) {
             redirect: "manual", cache: "no-store", referrerPolicy: "no-referrer",
             signal,
             headers: {"Content-Type": "application/json; charset=utf-8",
-                      "Action": request.action, ...request.headers},
+                      "Action": request.action,
+                      "X-OWA-CorrelationId": crypto.randomUUID(),
+                      ...request.headers},
             body: JSON.stringify(request.body)
         });
     } catch {

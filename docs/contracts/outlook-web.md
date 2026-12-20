@@ -96,7 +96,10 @@ restricted. Never forward a redirect or a second startup read. Intercept
 the response before the page can consume it. Require a verified primary
 identity, successful hierarchy and matching Inbox result together.
 Do not treat the first page as a complete folder or reuse its cursor for
-a different view. The independent service path requires its own authorization.
+a different view. The independent service path uses the application
+authorization captured in memory from that same browser startup POST under
+[ADR 0010](../adr/0010-browser-application-authorization.md); the HAR is
+never an input.
 
 **Live retest.** On 2026-12-20, `0f992f4` reached a verified primary
 identity, folder hierarchy and Inbox page. The owner confirmed the expected
@@ -130,6 +133,16 @@ counts. A failed recheck, explicit denial or loss of an established operation
 is terminal. Guarded sessions check the distinguished Inbox ID as well as
 the primary account and mailbox on every recheck. The [adapter tests](../../crates/web/src/tests.rs)
 simulate independent successes, refusals and account changes.
+
+**Current behavior after ADR 0010.** On 2026-12-20 the typed reader was
+changed to retain the verified browser startup POST's own `Authorization`,
+`X-AnchorMailbox`, `X-OWA-SessionId` and `X-Client-Version` in memory for the
+same origin, then send them with the existing typed `service.svc` reads.
+`Prefer`, `X-Req-Source` and a generated per-request `X-OWA-CorrelationId`
+match the observed Outlook service calls. Cookie and Origin stay under
+Chromium's same-origin fetch. Offline tests cover validation, header
+attachment and origin rejection. A live account retest is still required;
+the earlier HTTP 401 observations below remain dated historical evidence.
 
 **Live restart at `3602f00`.** The same managed profile reached the bundled
 Inbox again. The first explicit GetConversationItems returned HTTP 401.
@@ -216,13 +229,16 @@ for missing authorization. Verified the filenames and SHA-256 digests of
 the nine examined chunks against the [worker manifest](https://res.public.onecdn.static.microsoft/owamail/hashed-v1/scripts/owa.worker.data.5f91e4d0.js)
 for the December build. Reviewed scripts as text only.
 
-The [isolated reader](../../crates/web/src/read.js) uses browser-managed
-same-origin credentials without the Outlook application provider. This
-difference is the leading explanation for the refusals. The captures do
-not establish which branch ran or whether another request difference
-matters. Do not copy session headers, enable Outlook's worker, invoke its
-private authentication provider or repeat a refused operation. An approved
-alternative requires [authorization review](../adr/0007-independent-read-checks.md).
+The [isolated reader](../../crates/web/src/read.js) originally used only
+browser-managed same-origin credentials without the Outlook application
+provider. That difference was the leading explanation for the refusals.
+[ADR 0010](../adr/0010-browser-application-authorization.md) now captures
+the verified startup POST's own application authorization headers in memory
+and attaches them to the typed same-origin reads. The captures still do not
+establish which branch ran before that change. Do not copy session headers
+from a capture, enable Outlook's worker or invoke its private authentication
+provider. An approved alternative requires
+[authorization review](../adr/0007-independent-read-checks.md).
 
 ### Firefox comparison on 2026-12-20
 
