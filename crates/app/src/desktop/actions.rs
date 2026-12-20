@@ -1,11 +1,16 @@
 //! Native read-state commands. An opening gesture is the only trigger for
 //! optional auto-read. A refresh or a background selection restore isn't one.
 use super::*;
-use outlook_web::{ReadScope, SetRead};
+use outlook_web::{FolderRole, MoveConversation, ReadScope, SetRead};
+
+pub(super) struct MoveMenu {
+    pub(super) conversation: ConversationId,
+    destination: Option<FolderId>,
+}
 
 impl Reader {
     pub(super) fn writing(&self) -> bool {
-        matches!(self.model.pending, Some(Action::SetRead(_)))
+        matches!(self.model.pending, Some(Action::Write(_)))
     }
 
     fn can_change_read_state(&self) -> bool {
@@ -27,7 +32,7 @@ impl Reader {
             read,
         };
         if change.matches(self.mail()) {
-            self.request(Action::SetRead(change), cx);
+            self.request(Action::Write(Mutation::SetRead(change)), cx);
         }
     }
 
@@ -98,6 +103,37 @@ impl Reader {
                         })),
                 )
             })
+            .when(
+                self.model.pending.is_none()
+                    && self
+                        .model
+                        .mode
+                        .roles
+                        .get(&self.folder().id)
+                        .is_some_and(|r| *r != FolderRole::Other),
+                |d| {
+                    d.child(
+                        div()
+                            .id("move")
+                            .cursor_pointer()
+                            .text_color(rgb(self.colors.blue))
+                            .px_2()
+                            .py_1()
+                            .child("Move…")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.move_menu = if this.move_menu.is_some() {
+                                    None
+                                } else {
+                                    this.selected_id().map(|conversation| MoveMenu {
+                                        conversation,
+                                        destination: None,
+                                    })
+                                };
+                                cx.notify();
+                            })),
+                    )
+                },
+            )
             .when(self.writing(), |d| d.child("Updating…"))
     }
 
@@ -139,5 +175,123 @@ impl Reader {
 
     pub(super) fn show_toolbar(&self) -> bool {
         self.selected.is_some() && self.can_change_read_state()
+    }
+}
+
+impl Reader {
+    pub(super) fn move_picker(&self, menu: &MoveMenu, cx: &mut Context<Self>) -> Div {
+        let panel = div()
+            .px_5()
+            .py_2()
+            .bg(rgb(self.colors.sidebar))
+            .flex_shrink_0()
+            .text_sm();
+        let roles = &self.model.mode.roles;
+        if let Some(id) = &menu.destination {
+            let Some(folder) = self.mail().folder(id) else {
+                return panel;
+            };
+            let Some(&role) = roles.get(id) else {
+                return panel;
+            };
+            let change = MoveConversation {
+                conversation: menu.conversation.clone(),
+                destination: id.clone(),
+                role,
+            };
+            let label = format!(
+                "Move this conversation from {} to {}?",
+                folder_name(self.folder()),
+                folder_name(folder)
+            );
+            return panel.child(label).child(
+                line()
+                    .gap_4()
+                    .pt_2()
+                    .when(self.model.pending.is_none(), |d| {
+                        d.child(
+                            div()
+                                .id("confirm-move")
+                                .cursor_pointer()
+                                .text_color(rgb(self.colors.blue))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Move conversation")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.model.pending.is_none()
+                                        && this.selected_id().as_ref() == Some(&change.conversation)
+                                    {
+                                        this.move_menu = None;
+                                        this.request(
+                                            Action::Write(Mutation::Move(change.clone())),
+                                            cx,
+                                        );
+                                    }
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("cancel-move")
+                            .cursor_pointer()
+                            .child("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.move_menu = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        let mut folders = self.mail().folder_tree();
+        folders.sort_by_key(
+            |(index, _)| match roles.get(&self.mail().folders()[*index].id) {
+                Some(FolderRole::Archive) => 0,
+                Some(FolderRole::Deleted) => 1,
+                Some(FolderRole::Inbox) => 2,
+                _ => 3,
+            },
+        );
+        let hover = self.colors.wash;
+        panel.child(
+            div()
+                .id("destinations")
+                .max_h(px(148.))
+                .overflow_y_scroll()
+                .children(folders.into_iter().filter_map(|(index, depth)| {
+                    let folder = &self.mail().folders()[index];
+                    let role = *roles.get(&folder.id)?;
+                    if !role.destination() || self.folder().id == folder.id || folder.name.is_none()
+                    {
+                        return None;
+                    }
+                    let name = folder_name(folder);
+                    let label = match role {
+                        FolderRole::Deleted => format!("Delete to {name}"),
+                        FolderRole::Inbox
+                            if roles.get(&self.folder().id) == Some(&FolderRole::Deleted) =>
+                        {
+                            format!("Restore to {name}")
+                        }
+                        _ => name,
+                    };
+                    let id = folder.id.clone();
+                    Some(
+                        div()
+                            .id(("destination", index))
+                            .py_1()
+                            .px_2()
+                            .rounded_md()
+                            .ml(px(depth.min(4) as f32 * 12.))
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(rgb(hover)))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(menu) = &mut this.move_menu {
+                                    menu.destination = Some(id.clone());
+                                }
+                                cx.notify();
+                            })),
+                    )
+                })),
+        )
     }
 }

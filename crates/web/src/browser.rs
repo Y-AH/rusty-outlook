@@ -571,6 +571,14 @@ impl Browser {
 }
 
 impl Transport for Browser {
+    fn move_conversation(
+        &mut self,
+        change: &crate::MoveConversation,
+        folder: &outlook_core::FolderId,
+    ) -> Result<Value> {
+        self.dispatch(change.request(folder), status)
+    }
+
     fn write_read_state(
         &mut self,
         change: &crate::SetRead,

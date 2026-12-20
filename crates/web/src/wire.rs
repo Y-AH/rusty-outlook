@@ -103,6 +103,37 @@ fn service_request(action: &str, version: &str, body: Value) -> Value {
 
 mod read_state;
 
+impl crate::MoveConversation {
+    pub(crate) fn request(&self, source: &FolderId) -> Value {
+        let folder = |id: &FolderId| {
+            json!({"__type":"TargetFolderId:#Exchange",
+            "BaseFolderId":{"__type":"FolderId:#Exchange","Id":id.as_str()}})
+        };
+        service_request(
+            "ApplyConversationAction",
+            "V2018_01_08",
+            json!({
+                "__type":"ApplyConversationActionRequest:#Exchange",
+                "ConversationActions":[{
+                    "__type":"ConversationAction:#Exchange",
+                    "Action":"Move",
+                    "ConversationId":{"__type":"ItemId:#Exchange","Id":self.conversation.as_str()},
+                    "ContextFolderId":folder(source),
+                    "DestinationFolderId":folder(&self.destination)
+                }],
+                "ReturnMovedItemIds":true
+            }),
+        )
+    }
+
+    pub(crate) fn validate_result(&self, data: &Value) -> Result<()> {
+        if single(data)?["__type"] != "ApplyConversationActionResponseMessage:#Exchange" {
+            return Err(Error::Protocol);
+        }
+        Ok(())
+    }
+}
+
 fn item_shape() -> Value {
     json!({"__type":"ItemResponseShape:#Exchange","BaseShape":"IdOnly",
         "BodyType":"Text","UniqueBodyType":"Text","NormalizedBodyType":"Text",
@@ -233,6 +264,7 @@ pub(super) fn startup(data: &Value) -> Result<Startup> {
     let mut seen = HashSet::new();
     let mut inbox = None;
     let mut folders = Vec::new();
+    let mut roles = HashMap::new();
     for f in array(&root["Folders"])? {
         let is_inbox = f["DistinguishedFolderId"] == "inbox";
         if !is_inbox
@@ -249,6 +281,18 @@ pub(super) fn startup(data: &Value) -> Result<Startup> {
         if is_inbox && inbox.replace(folder.clone()).is_some() {
             return Err(Error::Identity);
         }
+        use crate::FolderRole;
+        let role = match f["DistinguishedFolderId"].as_str() {
+            Some("inbox") => FolderRole::Inbox,
+            Some("archive") => FolderRole::Archive,
+            Some("deleteditems") => FolderRole::Deleted,
+            Some("sentitems") => FolderRole::Sent,
+            None | Some("") if f["FolderClass"] == "IPF.Note" && f["IsHidden"] != true => {
+                FolderRole::Custom
+            }
+            _ => FolderRole::Other,
+        };
+        roles.insert(folder.clone(), role);
         folders.push(FolderUpdate {
             id: folder,
             name: f["DisplayName"].as_str().map(String::from),
@@ -268,6 +312,7 @@ pub(super) fn startup(data: &Value) -> Result<Startup> {
     folders.sort_by_key(|f| f.id != inbox);
     Ok(Startup {
         identity,
+        roles,
         folders,
         single_items: single_items(&data["findConversation"]["Body"]["Conversations"]),
         bundled: data

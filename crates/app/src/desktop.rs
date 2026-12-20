@@ -19,7 +19,7 @@ use gpui::{
 use outlook_core::{Conversation, ConversationId, Folder, FolderId, Item, Mailbox, ReadingText};
 
 use crate::{
-    live::{self, Action, InboxMessage, Model, Worker},
+    live::{self, Action, InboxMessage, Model, Mutation, Worker},
     synthetic::{Config, Scenario},
 };
 use outlook_web::{Access, State};
@@ -129,6 +129,7 @@ pub fn run(config: Option<Config>) -> ExitCode {
                     },
                     auto_page: true,
                     auto_read: false,
+                    move_menu: None,
                     account_menu: false,
                     expanded: false,
                     compact: false,
@@ -188,6 +189,7 @@ struct Position {
 struct Reader {
     auto_page: bool,
     auto_read: bool,
+    move_menu: Option<actions::MoveMenu>,
     account_menu: bool,
     expanded: bool,
     colors: Palette,
@@ -247,6 +249,7 @@ impl Reader {
         }
         self.expanded = false;
         self.auto_read = false;
+        self.move_menu = None;
         self.worker = None;
         self.account_menu = false;
         self.auto_page = true;
@@ -320,7 +323,11 @@ impl Reader {
                             {
                                 reader.load_selected(cx);
                             }
+                            if reader.move_menu.as_ref().is_some_and(|m| Some(&m.conversation) != reader.selected_id().as_ref()) {
+                                reader.move_menu = None;
+                            }
                         } else {
+                            reader.move_menu = None;
                             reader.account_menu = false;
                         }
                         cx.notify();
@@ -465,6 +472,7 @@ impl Reader {
             return;
         }
         self.drawer = false;
+        self.move_menu = None;
         self.auto_page = true;
         cx.notify();
         let Some(folder) = self.mail().folders().get(index) else {
@@ -515,6 +523,7 @@ impl Reader {
         let id = row.id.clone();
         let changed = self.selected != Some(index);
         if changed {
+            self.move_menu = None;
             self.expanded = false;
             self.body_scroll = ScrollHandle::new();
             if matches!(
@@ -616,6 +625,10 @@ impl Reader {
             }
             "f5" => self.refresh(cx),
             "f6" => self.switch_demo(cx),
+            "escape" if self.move_menu.is_some() => {
+                self.move_menu = None;
+                cx.notify();
+            }
             "escape" if self.account_menu => {
                 self.account_menu = false;
                 cx.notify();
@@ -675,7 +688,7 @@ impl Reader {
             return String::new();
         };
         let status = if self.writing() {
-            "Updating read status…"
+            "Updating mailbox…"
         } else if self.model.pending.is_some() {
             "Syncing…"
         } else {

@@ -15,7 +15,7 @@ required sign-in again. Keeping the authenticated process fixed that handoff.
 A later unsupported response stopped the first session. Offline review found
 13 of 72 folder entries without unread counts. The sparse refresh test
 covers this shape. After the correction a new normal launch reached the Inbox and a full thread, then logged verified folder counts and a completed automatic refresh.
-The silent restart reached a login page. Prompt-free restart remains open.
+Repeated automatic refreshes completed over ten minutes. The silent restart reached a login page. Prompt-free restart remains open.
 
 Checked a second launch and clean child exit. In isolated Xwayland, inspected
 light and narrow dark layouts, mixed-direction text, automatic Archive paging
@@ -36,12 +36,12 @@ through journal 100 and selection after refresh. Accessibility bus unavailable.
 | D02 | Remote content blocked by default | Tested offline | On 2026-12-16 the gallery fixture showed a plain preview. The [desktop trace](operations/runbook.md#check-the-desktop-reader) showed no IPv4 or IPv6 sockets in the demo process. See [ADR 0003](adr/0003-remote-content.md). |
 | C01 | Dedicated Chromium profile and process | Tested locally | `025e66c`, `69efa6f` and `69f787f`. Private pipe, ownership, directory replacement, interrupted targets, restart and local removal have offline checks. |
 | C02 | Interactive sign-in | Connected live | [2026-12-20 check](#connection-check-on-2026-12-20) at `0f992f4`. The managed browser session reached the read-only reader. |
-| C03 | Primary mailbox and read operations | Inbox previews verified live | The initial page came from `StartupData`. The standalone list remains unverified. |
+| C03 | Primary mailbox and read operations | Verified live | Startup, independent Inbox, folder counts, conversation and text confirmed on 2026-12-20. |
 | C04 | Native provider and session lifecycle | Restart reached previews | At `3602f00` the same managed profile reached the verified Inbox again. Prompt-free resume, expiry and sign-out remain pending. |
 | S01 | Synthetic persistence | Tested offline | `7f62745` and `d658ca4`. [Store tests](../crates/store/src/tests.rs) cover migrations from v1, v2 and v3, rollback, invalid checkpoints, replay, body representations and isolation. |
 | D03 | Reader navigation and recovery | Tested offline | `42c93ab` and `eff8873`. Both continuation styles, restart, responsive layouts, themes, Arabic and English, selection and scroll retention exercised under nested Xwayland. |
 | C05 | Independent read checks from the initial Inbox | Thread verified live | [ADR 0010](adr/0010-browser-application-authorization.md) reuses the verified browser startup POST's own application authorization. A live run logged `Conversation read verified` and `Plain text body received`; the All Inbox check and earlier HTTP 401 evidence remain below. |
-| C06 | One identified Inbox message | Item body path verified live; standalone F7 pending | A live thread read after [ADR 0010](adr/0010-browser-application-authorization.md) retrieved plain text. The standalone explicit item button has not been separately confirmed. |
+| C06 | One identified Inbox message | Item body path verified live | A live thread read after [ADR 0010](adr/0010-browser-application-authorization.md) retrieved plain text. The automatic single-item fallback still needs live confirmation. |
 | D04 | Reply context and expanded text | Tested offline | [Reading pane](../crates/app/src/desktop/reading.rs) and [reader checks](operations/runbook.md#check-the-desktop-reader). |
 | D05 | Multiline Inbox previews | Tested offline | Reproduced vertically clipped subjects with synthetic CRLF text. Inspected corrected rows, wrapping subjects and selection on resize across 680–2560 px, light and dark themes and Arabic text. |
 
@@ -182,15 +182,15 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 | Phase | Status | Next evidence required |
 |---|---|---|
 | 0. Foundation | In progress | Complete remaining static review and list any narrowly scoped live checks. |
-| 1. Connectivity | Inbox previews connected | Verify independent list access, server state, prompt-free restart, expiry, denial and local sign-out. Full threads and items require an authorized path. |
+| 1. Connectivity | Connected | Verify prompt-free restart, expiry, denial and local sign-out. |
 | 2. Sync and storage | Synthetic checks passed | Real storage is gated. Confirm deletion semantics and live checkpoint behavior before extending the cache. |
 | 3. Native reader | Live Inbox displayed | Physical GNOME scaling, accessibility and full thread display remain to be checked. |
 | 4. Reading and attachments | In progress | Plain text and preview fallback work offline. Verify isolated rendering, inline resources, downloads and search. |
 | Initial live reading | Complete | Continue daily-use work under ADR 0011. |
-| 5. Mailbox actions | Read state tested offline | Typed item and folder-local thread read/unread, preflight, suppressed receipts and no replay. Verify with disposable mail. |
+| 5. Mailbox actions | Tested offline | Item and folder-scoped thread read status, receipt suppression, conversation move to Archive, Deleted Items, Inbox or another folder, stale target rejection and no replay. Verify with disposable mail. |
 | 6. Compose | Planned | Verify draft recovery and controlled delivery. |
 | 7. Calendar | Planned | Verify range reads, recurring events and authorized responses separately. |
-| 8. Desktop and packaging | Planned | Measure a clean install, restart, resource use and notifications. |
+| 8. Desktop and packaging | Per-user installer | Measure a clean install, restart, resource use and notifications. |
 
 ## Next verification
 

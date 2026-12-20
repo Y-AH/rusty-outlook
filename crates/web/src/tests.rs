@@ -1301,3 +1301,82 @@ mod read_state {
         assert_eq!(service.transport.writes, 1);
     }
 }
+
+#[test]
+fn moves_are_confined_to_a_current_named_destination_and_source() {
+    struct MoveTest {
+        hierarchy: Value,
+        writes: usize,
+    }
+
+    impl Transport for MoveTest {
+        fn read(&mut self, _: Read<'_>) -> Result<Value> {
+            panic!("unexpected read")
+        }
+        fn startup(&mut self) -> Result<Startup> {
+            wire::startup(&self.hierarchy)
+        }
+        fn recheck(&mut self) -> Result<Startup> {
+            self.startup()
+        }
+        fn move_conversation(
+            &mut self,
+            change: &MoveConversation,
+            folder: &FolderId,
+        ) -> Result<Value> {
+            let request = change.request(folder);
+            assert_eq!(request["action"], "ApplyConversationAction");
+            let body = &request["body"]["Body"];
+            assert_eq!(body["ReturnMovedItemIds"], true);
+            let action = &body["ConversationActions"][0];
+            assert_eq!(action["Action"], "Move");
+            assert_eq!(action["ConversationId"]["Id"], "Ab");
+            assert_eq!(action["ContextFolderId"]["BaseFolderId"]["Id"], "In");
+            assert_eq!(action["DestinationFolderId"]["BaseFolderId"]["Id"], "S");
+            self.writes += 1;
+            Ok(single(
+                json!({"__type":"ApplyConversationActionResponseMessage:#Exchange"}),
+            ))
+        }
+    }
+
+    for (name, role) in [
+        ("archive", FolderRole::Archive),
+        ("deleteditems", FolderRole::Deleted),
+        ("", FolderRole::Custom),
+    ] {
+        let mut hierarchy = bundled();
+        hierarchy["findFolders"]["Body"]["ResponseMessages"]["Items"][0]["RootFolder"]["Folders"]
+            [1]["DistinguishedFolderId"] = json!(name);
+        let (mut service, inbox) = Service::connect(MoveTest {
+            hierarchy,
+            writes: 0,
+        })
+        .unwrap();
+        let mut change = MoveConversation {
+            conversation: "Ab".parse().unwrap(),
+            destination: "S".parse().unwrap(),
+            role,
+        };
+        assert_eq!(inbox.roles[&change.destination], role);
+        assert_eq!(
+            service.move_conversation(&inbox.mail, &change),
+            Err(Error::Checkpoint)
+        );
+        service.capabilities.lists = Access::Verified;
+        service.move_conversation(&inbox.mail, &change).unwrap();
+        service.transport.hierarchy["findFolders"]["Body"]["ResponseMessages"]["Items"][0]["RootFolder"]
+            ["Folders"][1]["DisplayName"] = json!("Renamed");
+        assert_eq!(
+            service.move_conversation(&inbox.mail, &change),
+            Err(Error::Checkpoint)
+        );
+        change.destination = "In".parse().unwrap();
+        change.role = FolderRole::Inbox;
+        assert_eq!(
+            service.move_conversation(&inbox.mail, &change),
+            Err(Error::Checkpoint)
+        );
+        assert_eq!(service.transport.writes, 1);
+    }
+}

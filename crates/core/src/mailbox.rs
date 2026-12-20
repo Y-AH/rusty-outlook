@@ -307,6 +307,12 @@ impl Mailbox {
         view.checkpoint.advance(&request.position, next)
     }
 
+    /// A move can change message identifiers. Never reuse old item mappings
+    /// or a conversation checkpoint to guess the new destination state.
+    pub fn invalidate_thread(&mut self, id: &ConversationId) {
+        self.threads.remove(id);
+    }
+
     pub fn thread(&self, id: &ConversationId) -> Option<&Thread> {
         self.threads.get(id).map(Arc::as_ref)
     }

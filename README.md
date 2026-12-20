@@ -26,6 +26,8 @@ Select folders and conversations to read mail. Scroll to load older messages.
 Use **Refresh** or **F5** for an immediate update. **Account** shows the
 signed-in address and session settings. Mark a single message read or unread
 in its header. The conversation toolbar applies to the current folder.
+Use **Move…** to archive, move to Deleted Items or restore to a chosen
+folder. Confirm the source and destination before applying the move.
 Automatic marking is off by default. Read receipts are suppressed. These
 write paths have offline test coverage and await live acceptance.
 

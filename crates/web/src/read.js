@@ -50,7 +50,7 @@ async function (request) {
         "UserEmailAddress","LogonEmailAddress","ExternalDirectoryTenantGuid",
         "ExternalDirectoryUserGuid","MailboxGuid","findFolders","Body",
         "ResponseClass","ResponseCode","ResponseMessages","Items","RootFolder",
-        "Folders","ParentFolder","FolderId","ParentFolderId","FolderClass",
+        "Folders","ParentFolder","FolderId","ParentFolderId","FolderClass","IsHidden",
         "DistinguishedFolderId","DisplayName","UnreadCount","GlobalUnreadCount",
         "TotalConversationsInView","IndexedOffset","Conversations","Conversation",
         "ConversationId","ConversationTopic","LastDeliveryTime","InstanceKey",

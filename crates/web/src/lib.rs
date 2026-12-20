@@ -1,6 +1,8 @@
 //! Browser-backed access to the signed-in user's primary mailbox.
 //! Wire values, service paths and browser control stay private to this crate.
 
+mod actions;
+pub use actions::{FolderRole, MoveConversation, ReadScope, SetRead};
 mod browser;
 mod html;
 mod navigation;
@@ -95,6 +97,7 @@ pub struct Inbox {
     pub address: String,
     pub mail: Mailbox,
     pub previews_only: bool,
+    pub roles: HashMap<FolderId, FolderRole>,
     /// Unambiguous folder-local references on this startup page only.
     pub single_items: HashMap<ConversationId, ItemId>,
 }
@@ -102,6 +105,7 @@ pub struct Inbox {
 struct Startup {
     identity: Identity,
     folders: Vec<FolderUpdate>,
+    roles: HashMap<FolderId, FolderRole>,
     inbox: FolderId,
     bundled: Option<Page>,
     single_items: HashMap<ConversationId, ItemId>,
@@ -128,6 +132,7 @@ impl Startup {
                 address,
                 mail,
                 previews_only,
+                roles: self.roles,
                 single_items: self.single_items,
             },
         ))
@@ -138,62 +143,6 @@ use outlook_core::{Messages, Page, Thread};
 
 use serde_json::Value;
 use wire::Read;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReadScope {
-    Message(ItemId),
-    ConversationInFolder,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SetRead {
-    pub conversation: ConversationId,
-    pub scope: ReadScope,
-    pub read: bool,
-}
-
-impl SetRead {
-    pub fn confirmed(&self, mail: &Mailbox) -> bool {
-        let Some(folder) = mail.active_folder() else {
-            return false;
-        };
-        let Some(index) = folder.index_of(&self.conversation) else {
-            return false;
-        };
-        match &self.scope {
-            ReadScope::ConversationInFolder => {
-                folder.rows()[index].unread.is_unread_in_folder() != self.read
-            }
-            ReadScope::Message(key) => mail.thread(&self.conversation).is_some_and(|thread| {
-                thread.items().iter().any(|item| {
-                    &item.id == key
-                        && item.folder.as_ref() == Some(&folder.id)
-                        && item.details.is_read == Some(self.read)
-                })
-            }),
-        }
-    }
-
-    pub fn matches(&self, mail: &Mailbox) -> bool {
-        let Some(folder) = mail.active_folder() else {
-            return false;
-        };
-        if folder.index_of(&self.conversation).is_none() {
-            return false;
-        }
-        match &self.scope {
-            ReadScope::ConversationInFolder => true,
-            ReadScope::Message(key) => mail.thread(&self.conversation).is_some_and(|thread| {
-                thread.items().iter().any(|item| {
-                    &item.id == key
-                        && item.folder.as_ref() == Some(&folder.id)
-                        && item.details.is_draft == Some(false)
-                        && item.details.is_read == Some(!self.read)
-                })
-            }),
-        }
-    }
-}
 
 trait Transport {
     fn startup(&mut self) -> Result<Startup> {
@@ -206,6 +155,14 @@ trait Transport {
     }
 
     fn read(&mut self, read: Read<'_>) -> Result<Value>;
+
+    fn move_conversation(
+        &mut self,
+        _change: &MoveConversation,
+        _folder: &FolderId,
+    ) -> Result<Value> {
+        Err(Error::ReadUnavailable)
+    }
 
     fn write_read_state(&mut self, _change: &SetRead, _folder: &FolderId) -> Result<Value> {
         Err(Error::ReadUnavailable)
@@ -277,43 +234,6 @@ impl<T: Transport> Service<T> {
             }
         }
         Ok(startup)
-    }
-
-    fn set_read(&mut self, mail: &Mailbox, change: &SetRead) -> Result<()> {
-        if mail.account() != &self.identity.account || mail.id() != &self.identity.mailbox {
-            return Err(Error::Identity);
-        }
-        if self.capabilities.lists != Access::Verified || !change.matches(mail) {
-            return Err(Error::Checkpoint);
-        }
-        let folder = &mail.active_folder().ok_or(Error::Identity)?.id;
-        let startup = self.checked_startup()?;
-        if !startup.folders.iter().any(|f| &f.id == folder) {
-            return Err(Error::Checkpoint);
-        }
-        if let ReadScope::Message(key) = &change.scope {
-            // Immutable IDs can survive a move. Check the parent and thread
-            // again before applying a message-only action.
-            let data = self.optional(Read::Items(std::slice::from_ref(key)))?;
-            wire::check_target(&data, key, folder, &change.conversation, change.read)?;
-        }
-        // No retry after dispatch, even when the outcome is unknown.
-        let result = self
-            .transport
-            .write_read_state(change, folder)
-            .and_then(|reply| change.validate_result(&reply));
-        match result {
-            Ok(()) => Ok(()),
-            Err(
-                e @ (Error::AccessDenied
-                | Error::Expired
-                | Error::Identity
-                | Error::Browser
-                | Error::ExtraPage
-                | Error::OutlookDestination),
-            ) => Err(e),
-            Err(_) => Err(Error::WriteUnconfirmed),
-        }
     }
 
     fn verify(&mut self) -> Result<()> {
@@ -555,6 +475,10 @@ impl Session {
             service.transport.minimize();
         }
         Ok((Self { service }, inbox))
+    }
+
+    pub fn move_conversation(&mut self, mail: &Mailbox, change: &MoveConversation) -> Result<()> {
+        self.service.move_conversation(mail, change)
     }
 
     pub fn set_read(&mut self, mail: &Mailbox, change: &SetRead) -> Result<()> {

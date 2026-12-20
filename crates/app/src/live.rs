@@ -1,6 +1,7 @@
 //! One serial worker owns the provider, mailbox and optional synthetic store.
 //! Cancellation closes a live pipe on shutdown. Switching views supersedes
 //! outstanding work without interrupting a framed Chromium response.
+mod write;
 use crate::{
     demo,
     synthetic::{Config, Failure, Provider, Scenario},
@@ -20,11 +21,12 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime},
 };
+pub use write::Mutation;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     OpenInbox,
-    SetRead(outlook_web::SetRead),
+    Write(Mutation),
     More,
     Thread(ConversationId),
     Message(ConversationId, ItemId),
@@ -38,6 +40,7 @@ pub enum Action {
 pub struct Mode {
     pub startup_page: bool,
     pub access: Capabilities,
+    pub roles: Arc<HashMap<FolderId, outlook_web::FolderRole>>,
     // These references and bodies belong only to this startup page.
     pub messages: Arc<HashMap<ConversationId, InboxMessage>>,
 }
@@ -60,7 +63,7 @@ impl Mode {
 
     pub fn permits(&self, action: &Action) -> bool {
         match action {
-            Action::SetRead(_) => !self.startup_page && self.access.lists == Access::Verified,
+            Action::Write(_) => !self.startup_page && self.access.lists == Access::Verified,
             Action::OpenInbox => self.startup_page && self.access.lists != Access::Unavailable,
             Action::More => !self.startup_page && self.access.lists == Access::Verified,
             Action::Thread(_) => self.access.threads != Access::Unavailable,
@@ -288,7 +291,7 @@ impl Source {
         let mut status = "Up to date";
         let current = || cancel.current(request.serial);
         match &request.action {
-            Action::SetRead(_) => return Err(Error::Protocol), // Never enter the retry loop.
+            Action::Write(_) => return Err(Error::Protocol), // Never enter the retry loop.
             Action::OpenInbox => {
                 let page = self.page(&request.folder, &Position::Offset(0))?;
                 outcome = mail.replace_page(page.rows, page.next);
@@ -517,6 +520,7 @@ fn run(
         let (session, mut inbox) = Session::connect(cancel.stop.clone(), interactive)?;
         let mut mode = Mode {
             startup_page: inbox.previews_only,
+            roles: Arc::new(inbox.roles),
             access: session.capabilities(),
             ..Default::default()
         };
@@ -583,7 +587,7 @@ fn run(
         // A write is dispatched at most once. Only reconciliation reads
         // may enter the retry loop below, even after an ambiguous result.
         let mut written = None;
-        if let Action::SetRead(change) = &request.action {
+        if let Action::Write(change) = &request.action {
             let Source::Browser(session) = &mut source else {
                 let _ = updates.send_blocking(Update::Stale(id, "Changes unavailable offline"));
                 continue;
@@ -591,7 +595,7 @@ fn run(
             if !mode.permits(&request.action) || !mail.select_folder(&request.folder) {
                 return Err(Error::Identity);
             }
-            match session.set_read(&mail, change) {
+            match change.dispatch(session, &mail) {
                 Ok(()) | Err(Error::WriteUnconfirmed) => {}
                 Err(
                     Error::Checkpoint
@@ -609,11 +613,8 @@ fn run(
                 }
                 Err(e) => return Err(e),
             }
-            if mail.thread(&change.conversation).is_some() {
-                mail.thread_mut(change.conversation.clone()).sync_state = None;
-            }
             written = Some(change.clone());
-            request.action = Action::Refresh(Some(change.conversation.clone()));
+            request.action = change.invalidate(&mut mail);
         }
         for attempt in 0..3 {
             if !cancel.current(id) {
@@ -623,7 +624,14 @@ fn run(
             let mut staged = mode.clone();
             let result = match scenario {
                 Some(Scenario::Network | Scenario::Offline) => Err(Error::Offline),
-                _ => source.apply(&mut candidate, &mut staged, &request, cancel),
+                _ => source
+                    .apply(&mut candidate, &mut staged, &request, cancel)
+                    .and_then(|status| match &written {
+                        Some(change) if cancel.current(id) => {
+                            change.reconcile(&mut candidate, &mut source)
+                        }
+                        _ => Ok(status),
+                    }),
             };
             if let Source::Browser(session) = &source {
                 staged.access = session.capabilities();
@@ -698,15 +706,6 @@ fn run(
                     updates.send_blocking(Update::Stale(id, "Storage error · Showing last sync"));
                 break;
             }
-            let status = if let Some(change) = &written {
-                if change.confirmed(&candidate) {
-                    "Read status updated"
-                } else {
-                    "Could not confirm the change. Check the refreshed mailbox."
-                }
-            } else {
-                status
-            };
             let refreshed = candidate.synced_at != mail.synced_at;
             mail = candidate;
             if config.is_none() {

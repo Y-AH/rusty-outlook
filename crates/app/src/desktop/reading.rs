@@ -272,6 +272,9 @@ impl Reader {
             .min_w_0()
             .child(self.reading_header(row, label))
             .when(self.show_toolbar(), |d| d.child(self.toolbar(cx)))
+            .when_some(self.move_menu.as_ref(), |d, menu| {
+                d.child(self.move_picker(menu, cx))
+            })
             .when(
                 thread.items().iter().any(|i| i.alternate_text().is_some()),
                 |d| {

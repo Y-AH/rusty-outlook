@@ -83,6 +83,19 @@ Require one successful response and reconcile with the list. Both captures
 show marking read. The inverse is supported by the static boolean paths.
 Live mutation acceptance remains open. See [ADR 0012](../adr/0012-mailbox-actions.md).
 
+### Folder-scoped move
+
+On 2026-12-20 reviewed the archived October worker
+`owa.worker.MoveConversationMutationWeb.8069e18b.js`. Its same-mailbox
+branch uses ApplyConversationAction with Move, a ConversationId, a
+ContextFolderId, a DestinationFolderId and ReturnMovedItemIds. Both
+folders use TargetFolderId wrapping a FolderId. This is static evidence.
+The startup data identifies inbox, archive, sentitems and deleteditems by
+distinguished names. Never infer a destination from a translated label.
+There is no hard-delete operation. Do not implement ordinary categories
+using the observed UpdateAlwaysCategorizeRule path, which can affect
+future messages. Flag and category writes need separate contracts.
+
 ## Startup authorization
 
 **Static review on 2026-12-20.** The public mail entry scripts from

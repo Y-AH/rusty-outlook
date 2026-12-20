@@ -95,6 +95,17 @@ When supplied, show sender address, To, Cc and attachment names, sizes and
 inline status. Treat them as inert display metadata. Retain them across
 partial updates in memory. They do not enable downloading or opening a file.
 
+## Move a conversation
+
+Only the selected folder's copies participate. Offer named regular mail
+folders, Inbox, Archive and Deleted Items as destinations. Recheck source,
+target, role and names before dispatch. Confirm the move in the native UI.
+Deleting moves mail to Deleted Items. Restore offers Inbox or another
+selected destination. There is no inference of the previous parent.
+Discard the cached thread and destination cursor on dispatch. Rebuild
+the source prefix, named counts and first destination page. An ambiguous
+outcome or a missing destination row is never grounds for replay.
+
 ## Synthetic persistence and synchronization
 
 The worker stages the requested folder, page and optional selected thread on
