@@ -192,7 +192,7 @@ impl Source {
     ) -> Result<(), Error> {
         if !mail
             .active_folder()
-            .is_some_and(|folder| folder.rows().iter().any(|r| &r.id == id))
+            .is_some_and(|folder| folder.index_of(id).is_some())
         {
             return Ok(());
         }
@@ -290,7 +290,7 @@ impl Source {
                         && let Some(previous) = mail.thread(id)
                         && refreshed
                             .active_folder()
-                            .is_some_and(|f| f.rows().iter().any(|r| r.id == *id))
+                            .is_some_and(|f| f.index_of(id).is_some())
                     {
                         *refreshed.thread_mut(id.clone()) = previous.clone();
                     }
@@ -315,14 +315,23 @@ impl Source {
                 outcome = mail.replace_page(page.rows, page.next);
                 // Rebuild the visible prefix before publishing. Cap automatic
                 // continuation so one refresh cannot walk a whole live folder.
+                let mut extended = false;
                 for _ in 1..8 {
-                    if !cancel.current(request.serial)
-                        || outcome != PageOutcome::Applied
-                        || mail
-                            .active_folder()
-                            .is_none_or(|f| f.rows().len() >= previous)
-                    {
+                    if !current() || outcome != PageOutcome::Applied {
                         break;
+                    }
+                    let folder = mail.active_folder().ok_or(Error::Identity)?;
+                    if folder.rows().len() >= previous {
+                        // Recent arrivals may have pushed the selection past
+                        // the old boundary. Look one page further at most.
+                        if extended
+                            || selected
+                                .as_ref()
+                                .is_none_or(|id| folder.index_of(id).is_some())
+                        {
+                            break;
+                        }
+                        extended = true;
                     }
                     let Some(next) = mail.next_page() else {
                         break;
@@ -350,7 +359,7 @@ impl Source {
             };
         }
         if outcome == PageOutcome::Stalled {
-            status = "Paging stalled · Refresh to restart";
+            return Ok("Paging stalled · Refresh to restart");
         }
         if let Action::Thread(id) | Action::Retry(id, _) | Action::Refresh(Some(id)) =
             &request.action
@@ -535,6 +544,13 @@ fn run(
                     }
                     continue;
                 }
+                Err(Error::Checkpoint) => {
+                    // A shifted boundary during a staged refresh must not
+                    // publish an incomplete prefix or discard the old view.
+                    let _ =
+                        updates.send_blocking(Update::Stale(id, "View changed · F5 to refresh"));
+                    break;
+                }
                 Err(Error::Http(429)) => {
                     let _ = updates.send_blocking(Update::Stale(id, "Rate limited · Retry later"));
                     break;
@@ -561,6 +577,7 @@ fn run(
                     updates.send_blocking(Update::Stale(id, "Storage error · Showing last sync"));
                 break;
             }
+            let refreshed = candidate.synced_at != mail.synced_at;
             mail = candidate;
             if config.is_none() {
                 report_changes(mode.access, staged.access);
@@ -571,6 +588,7 @@ fn run(
             }
             if config.is_none()
                 && matches!(request.action, Action::Refresh(_))
+                && refreshed
                 && cancel.current(id)
             {
                 report("Mailbox refresh completed");
@@ -1005,5 +1023,34 @@ mod tests {
         model.apply(0, Update::Failed(Error::Expired));
         assert!(model.mail.is_none());
         assert_eq!(model.mode.access, Capabilities::default());
+    }
+
+    #[test]
+    fn selection_pushed_past_loaded_boundary_gets_one_extra_page() {
+        let mut source =
+            Source::Synthetic(Provider::open(Config::parse(false, "").unwrap()).unwrap());
+        let mut mail = demo::mailbox(false);
+        let folder = "archive".parse().unwrap();
+        mail.select_folder(&folder);
+        let mut old = mail.active_folder().unwrap().rows().to_vec();
+        let selected: ConversationId = "archive-40".parse().unwrap();
+        old.last_mut().unwrap().id = selected.clone();
+        mail.replace_page(old, Some(Position::Offset(40)));
+        let request = Request {
+            serial: 0,
+            folder,
+            action: Action::Refresh(Some(selected.clone())),
+        };
+        source
+            .apply(
+                &mut mail,
+                &mut Mode::default(),
+                &request,
+                &Cancellation::default(),
+            )
+            .unwrap();
+        let folder = mail.active_folder().unwrap();
+        assert_eq!(folder.index_of(&selected), Some(40));
+        assert_eq!(folder.rows().len(), 80);
     }
 }

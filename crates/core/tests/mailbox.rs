@@ -172,3 +172,32 @@ fn tree_orders_descendants_and_breaks_cycles() {
         [(0, 0), (3, 1), (2, 2), (1, 0), (4, 0), (5, 0), (6, 1)]
     );
 }
+
+#[test]
+fn snapshots_share_loaded_rows_until_that_folder_changes() {
+    let mut mail = mailbox("demo", "primary");
+    mail.replace_page(
+        (0..5000).map(|n| row(&n.to_string(), 0)).collect(),
+        Some(Position::Offset(5000)),
+    );
+    let mut candidate = mail.clone();
+    candidate.merge_folder(FolderUpdate {
+        unread: Some(1),
+        ..folder("Inbox")
+    });
+    let original = mail.active_folder().unwrap();
+    assert!(std::ptr::eq(
+        original.rows(),
+        candidate.active_folder().unwrap().rows()
+    ));
+    let request = candidate.next_page().unwrap();
+    candidate.merge_page(&request, [row("4999", 1), row("5000", 0)], None);
+    let changed = candidate.active_folder().unwrap();
+    assert_eq!(changed.rows().len(), 5001);
+    assert_eq!(changed.index_of(&"5000".parse().unwrap()), Some(5000));
+    assert!(changed.rows()[4999].unread.is_unread_in_folder());
+    assert!(!original.rows()[4999].unread.is_unread_in_folder());
+    assert_eq!(original.rows().len(), 5000);
+    assert!(mail.next_page().is_some());
+    assert!(candidate.next_page().is_none());
+}

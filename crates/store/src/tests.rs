@@ -147,7 +147,12 @@ fn interrupted_commit_rolls_back_rows_and_checkpoint_then_corrupt_cursor_restart
     let mail = db.load("demo", "primary", View::All).unwrap().unwrap();
     assert_eq!(mail.next_page().unwrap().position(), &Position::Offset(1));
     assert_eq!(mail.active_folder().unwrap().rows()[0].subject, "old");
-    for bad in ["malformed", "[1,null,1,[]]", "[null,\"k\",1,[\"k\"]]"] {
+    for bad in [
+        "malformed",
+        "[0,null,null,[]]",
+        "[1,null,1,[]]",
+        "[null,\"k\",1,[\"k\"]]",
+    ] {
         db.0.execute("UPDATE folders SET checkpoint=?", [bad])
             .unwrap();
         let mail = db.load("demo", "primary", View::All).unwrap().unwrap();

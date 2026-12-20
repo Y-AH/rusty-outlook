@@ -248,7 +248,7 @@ impl Reader {
     }
 
     fn restore_selection(&mut self, id: Option<ConversationId>) {
-        self.selected = id.and_then(|id| self.folder().rows().iter().position(|row| row.id == id));
+        self.selected = id.and_then(|id| self.folder().index_of(&id));
     }
 
     fn mail(&self) -> &Mailbox {

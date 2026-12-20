@@ -63,6 +63,11 @@ pub struct Folder {
     pub name: Option<String>,
     pub parent: Option<FolderId>,
     pub unread: Option<u32>,
+    view: Arc<FolderView>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct FolderView {
     rows: Vec<Conversation>,
     indices: HashMap<ConversationId, usize>,
     checkpoint: Checkpoint,
@@ -103,9 +108,19 @@ impl Checkpoint {
 
 impl Folder {
     pub fn rows(&self) -> &[Conversation] {
-        &self.rows
+        &self.view.rows
     }
 
+    pub fn checkpoint(&self) -> &Checkpoint {
+        &self.view.checkpoint
+    }
+
+    pub fn index_of(&self, id: &ConversationId) -> Option<usize> {
+        self.view.indices.get(id).copied()
+    }
+}
+
+impl FolderView {
     fn append(&mut self, rows: impl IntoIterator<Item = Conversation>) {
         for row in rows {
             if let Some(index) = self.indices.get(&row.id) {
@@ -115,10 +130,6 @@ impl Folder {
                 self.rows.push(row);
             }
         }
-    }
-
-    pub fn checkpoint(&self) -> &Checkpoint {
-        &self.checkpoint
     }
 }
 
@@ -187,15 +198,14 @@ impl Mailbox {
         let Some(folder) = self.folders.iter_mut().find(|f| &f.id == id) else {
             return false;
         };
-        folder.rows.clear();
-        folder.indices.clear();
-        folder.append(rows);
-        let valid = checkpoint.valid();
-        folder.checkpoint = if valid {
-            checkpoint
-        } else {
-            Checkpoint::default()
-        };
+        let mut view = FolderView::default();
+        view.append(rows);
+        let valid = checkpoint.valid()
+            && (view.rows.is_empty() || checkpoint.next != Some(Position::Offset(0)));
+        if valid {
+            view.checkpoint = checkpoint;
+        }
+        folder.view = Arc::new(view);
         self.generation += 1;
         valid
     }
@@ -207,11 +217,11 @@ impl Mailbox {
         };
         let folder = &mut self.folders[index];
         self.generation += 1;
-        folder.rows.clear();
-        folder.indices.clear();
-        folder.append(rows);
-        folder.checkpoint = Checkpoint::default();
-        folder.checkpoint.advance(&Position::Offset(0), next)
+        let mut view = FolderView::default();
+        view.append(rows);
+        let outcome = view.checkpoint.advance(&Position::Offset(0), next);
+        folder.view = Arc::new(view);
+        outcome
     }
 
     pub fn folders(&self) -> &[Folder] {
@@ -234,9 +244,7 @@ impl Mailbox {
                 name: None,
                 parent: None,
                 unread: None,
-                rows: Vec::new(),
-                indices: HashMap::new(),
-                checkpoint: Checkpoint::default(),
+                view: Arc::default(),
             }),
         };
         if let Some(name) = update.name {
@@ -270,7 +278,7 @@ impl Mailbox {
             mailbox: self.id.clone(),
             folder: folder.id.clone(),
             generation: self.generation,
-            position: folder.checkpoint.next.clone()?,
+            position: folder.checkpoint().next.clone()?,
         })
     }
 
@@ -290,12 +298,13 @@ impl Mailbox {
             || request.mailbox != self.id
             || request.folder != folder.id
             || request.generation != self.generation
-            || folder.checkpoint.next.as_ref() != Some(&request.position)
+            || folder.checkpoint().next.as_ref() != Some(&request.position)
         {
             return PageOutcome::Stale;
         }
-        folder.append(rows);
-        folder.checkpoint.advance(&request.position, next)
+        let view = Arc::make_mut(&mut folder.view);
+        view.append(rows);
+        view.checkpoint.advance(&request.position, next)
     }
 
     pub fn thread(&self, id: &ConversationId) -> Option<&Thread> {

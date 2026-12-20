@@ -81,7 +81,10 @@ expiry or failed identity check clears the live view. A temporary offline
 read keeps the previous view marked stale until the next identity check.
 Manual refresh rebuilds the loaded prefix in at most eight pages and
 refreshes an already opened conversation if still present. Selection follows
-the conversation ID. Rows outside the replacement prefix need paging again.
+the conversation ID. Look up to one extra page within the eight-page cap
+if new arrivals push it past the previous prefix. A shifted boundary during
+refresh leaves the previous snapshot available for another F5. A saved
+offset of zero beside populated rows means the view needs a fresh first page. Rows outside the replacement prefix need paging again.
 Other cached threads stay in memory. Failed, unsupported or truncated threads cannot
 advance their sync state. Discard a rejected checkpoint even if its one
 replacement read is partial. A metadata-only item reply keeps the preview

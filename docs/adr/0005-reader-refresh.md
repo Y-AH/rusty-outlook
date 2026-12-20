@@ -16,8 +16,9 @@ a browser read would prevent navigation and cancellation.
 Use one worker per active reader. It owns either the synthetic provider and
 optional [demo database](0002-mailbox-cache-and-sync.md), or the managed
 [web session](0004-chromium-read-session.md). Both stage changes through
-the same mailbox, page and thread rules. Share immutable threads across
-snapshots and copy a thread when updating it. Construct the next snapshot
+the same mailbox, page and thread rules. Share immutable threads and folder views
+across snapshots. Copy a changed view on append and build replacements
+separately. Keep the rows, ID index and cursor together. Construct the next snapshot
 without holding a database transaction. Publish after any local commit.
 
 Tie commands to a request serial. Changing folders or cancelling invalidates
