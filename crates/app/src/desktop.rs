@@ -318,6 +318,11 @@ impl Reader {
                         if reader.model.generation != generation {
                             return;
                         }
+                        if let live::Update::Draft(id, result) = update {
+                            if id == reader.model.serial {reader.finish_draft(*result,cx);}
+                            return;
+                        }
+                        let sending=matches!(reader.model.pending.as_ref(),Some(Action::Draft(cmd)) if matches!(cmd.as_ref(),outlook_web::DraftCommand::Send(_)));
                         let first = reader.model.mail.is_none();
                         let writing = reader.writing();
                         let selected = reader.selected_id();
@@ -373,6 +378,7 @@ impl Reader {
                             }
                         } else {
                             reader.review_link = None;
+                            if sending {reader.model.status="Delivery uncertain. Check Sent Items before sending again.";}
                             reader.composer = None;
                             reader.move_menu = None;
                             reader.account_menu = false;

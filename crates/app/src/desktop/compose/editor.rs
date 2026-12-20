@@ -37,6 +37,12 @@ impl Editor {
     pub(super) fn insert(&mut self, input: &str, multiline: bool) {
         let range = self.selection();
         let input = input.replace("\r\n", "\n").replace('\r', "\n");
+        // Pasting multiple lines must never concatenate two addresses.
+        let input = if multiline {
+            input
+        } else {
+            input.replace(['\n', '\t'], " ")
+        };
         let input: String = input
             .chars()
             .filter(|c| !c.is_control() || (multiline && *c == '\n'))
@@ -282,7 +288,7 @@ mod tests {
         assert_eq!(edit.text, "A\nرْحَبًا");
         edit.move_to(0, true);
         edit.insert("Hi\n", false);
-        assert_eq!(edit.text, "Hiرْحَبًا");
-        assert_eq!(edit.cursor, 2);
+        assert_eq!(edit.text, "Hi رْحَبًا");
+        assert_eq!(edit.cursor, 3);
     }
 }

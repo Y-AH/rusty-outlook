@@ -1,5 +1,6 @@
-//! One local working draft per connected session. No service operations.
+//! Native editor with one working copy per verified session.
 mod editor;
+mod mailbox;
 use super::*;
 use editor::Editor;
 use outlook_core::{
@@ -20,6 +21,7 @@ enum Format {
 
 pub(super) struct Composer {
     token: Rc<()>,
+    state: mailbox::State,
     reference: Option<(Response, ItemId)>,
     fields: [Editor; 5],
     focus: usize,
@@ -55,6 +57,7 @@ impl Composer {
         contacts.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         Self {
             token: Rc::new(()),
+            state: Default::default(),
             reference: draft.reference,
             focus: if draft.to.is_empty() { 0 } else { BODY },
             fields: [draft.to, draft.cc, draft.bcc, draft.subject, draft.body].map(Editor::new),
@@ -113,7 +116,13 @@ impl Reader {
     }
 
     pub(super) fn allow_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.writing() {
+            return false;
+        }
         if let Some(draft) = self.composer.as_mut() {
+            if draft.may_close() {
+                return true;
+            }
             draft.open = true;
             draft.discard = true;
             self.account_menu = false;
@@ -154,6 +163,9 @@ impl Reader {
         else {
             return;
         };
+        if item.details.is_draft == Some(true) {
+            return;
+        }
         if let Some(draft) = Draft::respond(kind, item, &row.subject, &self.model.address) {
             self.composer = Some(Box::new(Composer::new(draft, self.mail())));
             self.account_menu = false;
@@ -237,6 +249,17 @@ impl Reader {
     }
 
     pub(super) fn compose_key(&mut self, key: &gpui::Keystroke, cx: &mut Context<Self>) {
+        if key.key == "s" && key.modifiers.control {
+            self.save_draft(cx);
+            return;
+        }
+        if key.key == "escape" && !self.composer.as_ref().is_some_and(|d| d.discard) {
+            self.hide_draft(cx);
+            return;
+        }
+        if self.frozen() && key.key != "escape" {
+            return;
+        }
         let Some(draft) = self.composer.as_mut() else {
             return;
         };
@@ -248,7 +271,14 @@ impl Reader {
                 draft.focus =
                     (draft.focus + if key.modifiers.shift { BODY } else { 1 }) % LABELS.len();
             }
-            _ => draft.fields[draft.focus].edit(key, draft.focus == BODY, cx),
+            _ => {
+                let field = &mut draft.fields[draft.focus];
+                let before = field.text.clone();
+                field.edit(key, draft.focus == BODY, cx);
+                if before != field.text {
+                    self.changed(cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -270,6 +300,7 @@ impl Reader {
                     if let Some(draft) = &mut this.composer {
                         draft.focus = BODY;
                         draft.fields[BODY].format_lines(format);
+                        this.changed(cx);
                         cx.notify();
                     }
                 }))
@@ -278,9 +309,17 @@ impl Reader {
 
     pub(super) fn composition(&mut self, cx: &mut Context<Self>) -> Div {
         let colors = self.colors;
+        let bar = self.draft_bar(cx);
+        let busy = self.writing();
+        let frozen = self.frozen();
         let draft = self.composer.as_mut().unwrap();
+        let close = if draft.may_close() {
+            "Close"
+        } else {
+            "Minimize"
+        };
         let heading = draft.title();
-        let suggestions = draft.suggestions();
+        let suggestions = if frozen { vec![] } else { draft.suggestions() };
         let panel = div()
             .flex()
             .flex_col()
@@ -294,7 +333,7 @@ impl Reader {
                 .items_center()
                 .justify_center()
                 .gap_4()
-                .child("Discard this unsent draft? It only exists in this session.")
+                .child(self.discard_prompt())
                 .child(
                     line()
                         .gap_4()
@@ -309,11 +348,8 @@ impl Reader {
                         ))
                         .child(self.read_button(
                             "discard",
-                            "Discard draft",
-                            |this, cx| {
-                                this.composer = None;
-                                cx.notify();
-                            },
+                            self.discard_label(),
+                            Self::discard_draft,
                             cx,
                         )),
                 );
@@ -329,45 +365,39 @@ impl Reader {
                             .flex_1()
                             .child(heading),
                     )
-                    .when(!self.compact, |d| {
+                    .when(!self.compact && !frozen, |d| {
                         d.children(Self::format_buttons(colors, cx))
                     })
-                    .child(
-                        div()
-                            .id("attach")
-                            .cursor_pointer()
-                            .text_color(rgb(colors.blue))
-                            .child("Attach file")
-                            .on_click(cx.listener(|this, _, _, cx| this.attach(cx))),
-                    )
-                    .child(
-                        div()
-                            .id("hide")
-                            .cursor_pointer()
-                            .child("Keep in session")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.composer.as_mut().unwrap().open = false;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("discard")
-                            .cursor_pointer()
-                            .child("Discard…")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.composer.as_mut().unwrap().discard = true;
-                                cx.notify();
-                            })),
-                    ),
+                    .when(!frozen && !busy, |d| {
+                        d.child(
+                            div()
+                                .id("attach")
+                                .cursor_pointer()
+                                .text_color(rgb(colors.blue))
+                                .child("Attach file")
+                                .on_click(cx.listener(|this, _, _, cx| this.attach(cx))),
+                        )
+                    })
+                    .when(!busy, |d| {
+                        d.child(div().id("hide").cursor_pointer().child(close).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.hide_draft(cx);
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .id("discard")
+                                .cursor_pointer()
+                                .child("Discard…")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.composer.as_mut().unwrap().discard = true;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(colors.muted))
-                    .child("Local draft only · Cleared at session end · Sending unavailable"),
-            )
-            .when(self.compact, |d| {
+            .child(bar)
+            .when(self.compact && !frozen, |d| {
                 d.child(line().gap_4().children(Self::format_buttons(colors, cx)))
             })
             .when(draft.picker_failed, |d| {
@@ -433,6 +463,7 @@ impl Reader {
                                 .child(address.clone())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.composer.as_mut().unwrap().choose(&address);
+                                    this.changed(cx);
                                     cx.notify();
                                 }))
                         })),

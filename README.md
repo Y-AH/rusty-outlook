@@ -33,11 +33,14 @@ folder. Confirm the source and destination before applying the move.
 Automatic marking is off by default. Read receipts are suppressed. These
 write paths have offline test coverage and await live acceptance.
 
-Use **New mail** or **Ctrl+N** for a local draft. Reply, reply all and
-forward start from a message. Choose **Keep in session** to return to the
-mailbox and **Resume draft** to continue. The draft and selected file paths
-are lost when the session ends. Server drafts, uploads and sending are
-unavailable.
+Use **New mail** or **Ctrl+N**, or reply, reply all or forward from a
+message. Enter full email addresses separated by commas or semicolons.
+When mailbox drafts are available, edits save after a pause. **Ctrl+S**
+saves immediately. Close a saved editor and choose **Edit draft** in
+Drafts to resume. Review the saved recipients and message before choosing
+**Send**. When submission is uncertain, check Sent Items before taking
+further action. Check the [tracker](docs/tracker.md) for live acceptance.
+Offline demos keep the working draft in memory.
 
 The app checks the primary mailbox identity before showing mail. Message text
 is rendered locally with [remote content blocked](docs/adr/0003-remote-content.md).

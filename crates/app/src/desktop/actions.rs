@@ -10,7 +10,10 @@ pub(super) struct MoveMenu {
 
 impl Reader {
     pub(super) fn writing(&self) -> bool {
-        matches!(self.model.pending, Some(Action::Write(_)))
+        matches!(
+            self.model.pending,
+            Some(Action::Write(_) | Action::Draft(_))
+        )
     }
 
     fn can_change_read_state(&self) -> bool {
@@ -189,7 +192,7 @@ impl Reader {
                         .mode
                         .roles
                         .get(&self.folder().id)
-                        .is_some_and(|r| *r != FolderRole::Other),
+                        .is_some_and(|r| !matches!(r, FolderRole::Other | FolderRole::Drafts)),
                 |d| {
                     d.child(
                         div()

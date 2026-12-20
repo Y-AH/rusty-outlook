@@ -179,8 +179,19 @@ Never derive an address from a display name or infer a Bcc recipient.
 Forward starts without recipients. Suggestions use addresses from loaded
 messages. Review all fields, especially aliases and missing addresses.
 
-Tab and Shift+Tab change fields. Escape hides the draft. Edits and selected
+Tab and Shift+Tab change fields. In offline demos Escape hides the draft. Edits and selected
 paths remain in memory until discard or session end. App-initiated close
 asks before discarding. Session loss or process exit can lose the draft.
 A late picker result cannot populate another draft. Selecting files does
 not read or upload their contents. No service draft or delivery is implied.
+
+### Mailbox-backed editor
+
+In a verified live mailbox with independent list access and a distinguished
+Drafts folder, editing schedules a save after 1.5 seconds of inactivity.
+Ctrl+S saves immediately. Accept only complete, distinct SMTP addresses.
+Editing during a save retains the newer text. Closing a saved editor leaves
+the draft in Drafts. Edit draft opens that specific message with a fresh
+change key. Send requires saved, reviewed fields, a recipient and a Sent
+Items destination. A pending or uncertain delivery cannot be resubmitted.
+Check Sent Items only reads. The demo stays session-local.

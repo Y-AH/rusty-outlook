@@ -28,6 +28,7 @@ pub use write::Mutation;
 pub enum Action {
     OpenInbox,
     Write(Mutation),
+    Draft(Arc<outlook_web::DraftCommand>),
     More,
     Thread(ConversationId),
     Message(ConversationId, ItemId),
@@ -64,7 +65,9 @@ impl Mode {
 
     pub fn permits(&self, action: &Action) -> bool {
         match action {
-            Action::Write(_) => !self.startup_page && self.access.lists == Access::Verified,
+            Action::Write(_) | Action::Draft(_) => {
+                !self.startup_page && self.access.lists == Access::Verified
+            }
             Action::OpenInbox => self.startup_page && self.access.lists != Access::Unavailable,
             Action::More => !self.startup_page && self.access.lists == Access::Verified,
             Action::Thread(_) => self.access.threads != Access::Unavailable,
@@ -86,6 +89,7 @@ struct Request {
 }
 
 pub enum Update {
+    Draft(u64, Box<outlook_web::DraftResult>),
     SigningIn,
     Snapshot {
         serial: u64,
@@ -292,7 +296,7 @@ impl Source {
         let mut status = "Up to date";
         let current = || cancel.current(request.serial);
         match &request.action {
-            Action::Write(_) => return Err(Error::Protocol), // Never enter the retry loop.
+            Action::Write(_) | Action::Draft(_) => return Err(Error::Protocol), // Never enter the retry loop.
             Action::OpenInbox => {
                 let page = self.page(&request.folder, &Position::Offset(0))?;
                 outcome = mail.replace_page(page.rows, page.next);
@@ -438,6 +442,35 @@ impl Source {
             mail.synced_at = Some(SystemTime::now());
         }
         Ok(status)
+    }
+}
+
+pub fn invalidate_draft(
+    mail: &mut Mailbox,
+    mode: &Mode,
+    command: &outlook_web::DraftCommand,
+    result: &outlook_web::DraftResult,
+) {
+    use outlook_web::{DraftCommand as C, DraftResult as R, FolderRole};
+    if matches!(command, C::Open(..)) {
+        return;
+    }
+    if let R::Saved(saved) = result {
+        mail.invalidate_thread(&saved.version.conversation);
+    }
+    match command {
+        C::Send(saved) => mail.invalidate_thread(&saved.version.conversation),
+        C::Save(_, Some(v)) | C::CheckSent(v) | C::Discard(v) => {
+            mail.invalidate_thread(&v.conversation)
+        }
+        _ => (),
+    }
+    for (id, role) in mode.roles.iter() {
+        if matches!(role, FolderRole::Drafts | FolderRole::Sent)
+            && !mail.active_folder().is_some_and(|f| f.id == *id)
+        {
+            mail.restore_view(id, Vec::new(), Default::default());
+        }
     }
 }
 
@@ -588,6 +621,20 @@ fn run(
         }
         // A write is dispatched at most once. Only reconciliation reads
         // may enter the retry loop below, even after an ambiguous result.
+        if let Action::Draft(command) = &request.action {
+            let Source::Browser(session) = &mut source else {
+                let _ =
+                    updates.send_blocking(Update::Stale(id, "Mailbox drafts unavailable offline"));
+                continue;
+            };
+            if !mode.permits(&request.action) || !mail.select_folder(&request.folder) {
+                return Err(Error::Identity);
+            }
+            let result = session.compose(&mail, command)?;
+            invalidate_draft(&mut mail, &mode, command, &result);
+            let _ = updates.send_blocking(Update::Draft(id, Box::new(result)));
+            continue;
+        }
         let mut written = None;
         let mut uncertain = false;
         if let Action::Write(change) = &request.action {
@@ -1306,5 +1353,30 @@ mod tests {
         let folder = mail.active_folder().unwrap();
         assert_eq!(folder.index_of(&selected), Some(40));
         assert_eq!(folder.rows().len(), 80);
+    }
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::*;
+    #[test]
+    fn offline_worker_cannot_dispatch_mailbox_drafts() {
+        let config = Config {
+            scenario: Scenario::Ready,
+            persistent: false,
+            second: false,
+        };
+        let (worker, rx) = Worker::start(Some(config), false);
+        let Update::Snapshot { mail, .. } = rx.recv_blocking().unwrap() else {
+            panic!()
+        };
+        let id = worker.request(
+            mail.active_folder().unwrap().id.clone(),
+            Action::Draft(Arc::new(outlook_web::DraftCommand::Save(
+                Default::default(),
+                None,
+            ))),
+        );
+        assert!(matches!(rx.recv_blocking(),Ok(Update::Stale(serial,_)) if serial==id));
     }
 }

@@ -122,8 +122,12 @@ impl Reader {
             .when(thread.is_some() && item.details.is_read.is_some(), |d| {
                 d.child(self.message_action(index, item, cx))
             })
+            .when(self.can_open_draft(item), |d| {
+                d.child(self.edit_draft_button(item, index, cx))
+            })
             .when(
                 thread.is_some()
+                    && item.details.is_draft != Some(true)
                     && self.composer.is_none()
                     && !self.writing()
                     && matches!(
