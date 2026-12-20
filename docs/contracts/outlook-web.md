@@ -141,8 +141,16 @@ same origin, then send them with the existing typed `service.svc` reads.
 `Prefer`, `X-Req-Source` and a generated per-request `X-OWA-CorrelationId`
 match the observed Outlook service calls. Cookie and Origin stay under
 Chromium's same-origin fetch. Offline tests cover validation, header
-attachment and origin rejection. A live account retest is still required;
-the earlier HTTP 401 observations below remain dated historical evidence.
+attachment and origin rejection.
+
+**Live confirmation after ADR 0010.** At `1f38ad7` on 2026-12-20 the managed
+reader connected with `Connected · Read only · Inbox previews only`, then
+logged `Conversation read verified` and `Plain text body received` after
+opening a conversation. This confirms live `GetConversationItems` and body
+retrieval under the reused browser authorization. The independent All Inbox
+list/paging check and the standalone one-item F7 check were not logged
+separately. The earlier HTTP 401 observations below remain dated historical
+evidence.
 
 **Live restart at `3602f00`.** The same managed profile reached the bundled
 Inbox again. The first explicit GetConversationItems returned HTTP 401.

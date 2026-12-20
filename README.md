@@ -13,8 +13,9 @@ verified a primary mailbox and displayed folder counts and the initial
 Inbox previews from startup. [ADR 0010](docs/adr/0010-browser-application-authorization.md)
 now reuses the browser startup read's own in-memory application authorization
 for typed service reads, matching the `Authorization` observed on all 46
-Firefox Outlook service requests. Independent lists, paging, threads and
-messages still need a live account retest.
+Firefox Outlook service requests. A live run confirmed conversation reads
+and plain-text body delivery. Independent All Inbox paging and the standalone
+one-item check still need separate confirmation.
 
 ## Run locally
 
