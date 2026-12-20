@@ -102,8 +102,8 @@ a different view. The independent service path requires its own authorization.
 identity, folder hierarchy and Inbox page. The owner confirmed the expected
 account and Inbox. The native **Folder counts** heading identified the
 bundled `StartupData` page. In that mode the adapter returns before issuing
-a standalone `FindConversation`. Authorization for independent list and item
-reads remains unverified. See the [tracker](../tracker.md#connection-check-on-2026-12-20).
+a standalone `FindConversation`. That test did not exercise independent
+list or item reads. See the [tracker](../tracker.md#connection-check-on-2026-12-20).
 
 The adapter distinguishes startup HTTP 401, HTTP 440, a manual redirect,
 access denial and unsupported data. An untrusted local origin stops the
@@ -146,8 +146,81 @@ an unambiguous startup row. It ignores global IDs and skips rows flagged
 as protected. A changed mapping invalidates the result. The reply must
 also identify the item, conversation and parent Inbox. The synthetic
 [adapter tests](../../crates/web/src/tests.rs) cover mismatched identities,
-missing or truncated text, protection, refusal and expiry. Live presence
-of these fields and authorization for this operation remain open.
+missing or truncated text, protection, refusal and expiry.
+
+**Live result at `012b6a4`.** The managed profile reached the initial Inbox.
+The fixed diagnostics reported both conversation and item reads unavailable,
+then a successful automatic identity check. In this build those first
+refusals require HTTP 401 and successful identity verification. The separate
+item action also requires a matching local ID before dispatch. This confirms
+an eligible startup row. The service did not return a readable message.
+The live build and the reason for the 401s are unknown.
+
+## Comparison with successful Outlook Web reads
+
+On 2026-12-20 reviewed the four existing exports locally. Count complete
+entries only, including the readable prefix of the first October export.
+Use the request action, header names, initiator stack, response status and
+selected result fields. Include base64-encoded response bodies in the counts.
+No derived HAR or credential values are needed.
+
+| Capture | GetConversationItems HTTP 200 | With NoError and nodes | GetItem HTTP 200 | With NoError and NormalizedBody |
+|---|---:|---:|---:|---:|
+| October 25 startup | 190 | 190 | 214 | 99 |
+| October 25 compose | 11 | 9 | 30 | 7 |
+| December 16 | 22 | 22 | 56 | 33 |
+| December 20 | 15 | 15 | 17 | 8 |
+
+Counts refer to requests, including batched requests. Two October thread
+responses were unavailable. In December 31 of 37 thread responses included
+the UniqueBody field. Field presence alone says nothing about completeness
+or safe plain text.
+
+### Request fields with values omitted
+
+All 110 December thread and item reads used POST on the Outlook Office
+origin. Their service URLs used the query names `action`, `app` and `n`.
+The following is a field map, with invented placeholders only.
+
+| Location | Field | Interpretation and limits |
+|---|---|---|
+| Request header | `Authorization` | Absent from the exports. The public worker can supply application authorization here. The actual scheme and value cannot be inferred. |
+| Request header | `Cookie` | Absent from the exports. Browser-managed session state. |
+| Request header | `X-AnchorMailbox: <mailbox>` | Mailbox routing context. Its presence does not prove access. |
+| Request headers | `X-OWA-SessionId: <session>`, `X-OWA-CorrelationId: <request>` | Session and request context. The worker sets these separately from authorization. |
+| Request header or query | `X-OWA-CANARY` | Absent on the examined reads. The name occurs on other traffic. No value was inspected or transferred. |
+| Request payload | `ConversationId: <conversation>`, `ItemIds: <items>`, `SyncState: <checkpoint>` | Mailbox objects and incremental synchronization. Eight December GetItem requests used the encoded request header instead of an ordinary JSON body. |
+
+[Chrome DevTools](https://developer.chrome.com/docs/devtools/network/reference#save-as-har)
+omits Authorization, Cookie and Set-Cookie from sanitized HAR exports.
+None of those names appeared across the four exports. A missing field in
+an export cannot show what went over the network. Other fields can still
+contain sensitive data. Never use these captures as request templates.
+
+### Worker evidence
+
+All 37 December thread requests and 73 item requests share the same
+request dispatch and fetch sites in the [shared request builder](https://res.public.onecdn.static.microsoft/owamail/hashed-v1/scripts/owa.worker.5877.7f7c04e9.js).
+The initiators include the [conversation resolver](https://res.public.onecdn.static.microsoft/owamail/hashed-v1/scripts/owa.worker.ConversationNodesWebResolverWeb.a7a42b5a.js)
+or [item resolver](https://res.public.onecdn.static.microsoft/owamail/hashed-v1/scripts/owa.worker.QueryItemWeb.da1cc186.js).
+All 110 HAR entries report `_fetchedViaServiceWorker: false`. A data worker
+running application code is distinct from a service worker intercepting
+network requests. Keep service worker bypass in the managed browser.
+
+The [data worker](https://res.public.onecdn.static.microsoft/owamail/hashed-v1/scripts/owa.worker.DataWorker.3ce7954e.js)
+configures an authentication provider. The shared request builder can
+obtain application authorization before fetch and has a conditional check
+for missing authorization. Verified the filenames and SHA-256 digests of
+the nine examined chunks against the [worker manifest](https://res.public.onecdn.static.microsoft/owamail/hashed-v1/scripts/owa.worker.data.5f91e4d0.js)
+for the December build. Reviewed scripts as text only.
+
+The [isolated reader](../../crates/web/src/read.js) uses browser-managed
+same-origin credentials without the Outlook application provider. This
+difference is the leading explanation for the refusals. The captures do
+not establish which branch ran or whether another request difference
+matters. Do not copy session headers, enable Outlook's worker, invoke its
+private authentication provider or repeat a refused operation. An approved
+alternative requires [authorization review](../adr/0007-independent-read-checks.md).
 
 ## Reading the evidence
 

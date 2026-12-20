@@ -10,9 +10,9 @@ The default demo runs in memory. An opt-in SQLite demo supports restart.
 The experimental connection uses a dedicated Chromium profile. In the
 [live check](docs/tracker.md#connection-check-on-2026-12-20) the reader
 verified a primary mailbox and displayed folder counts and the initial
-Inbox previews from startup. A separate conversation request returned
-HTTP 401 while the mailbox identity check passed. Independent list and
-item reads, paging and server-side effects remain unverified.
+Inbox previews from startup. [Independent thread and message reads](docs/contracts/outlook-web.md#comparison-with-successful-outlook-web-reads)
+returned HTTP 401 while the mailbox identity check passed. Independent
+lists, paging and server-side effects remain unverified.
 
 ## Run locally
 
@@ -71,7 +71,8 @@ mail. Verify the account shown below the list.
 - **Inbox previews only** starts with the initial Inbox and folder counts.
   Selection stays local. **F5** refreshes the page. Where offered, **F7**
   requests [one identified Inbox message](docs/adr/0008-one-inbox-message.md).
-  **Enter** separately requests a conversation. **F8**
+  **Enter** separately requests a conversation. Leave refused operations
+  disabled until an authorized path is available. **F8**
   separately tries the All Inbox from the beginning. A first refusal can
   leave previews available after the account is reverified.
 - After a verified independent Inbox read, select other folders or use

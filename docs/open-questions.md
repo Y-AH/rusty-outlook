@@ -10,8 +10,8 @@ linking its test, observation or accepted ADR and updating the [tracker](tracker
   on an approved test account.
 - Which independent reads can the browser authorize? The
   [verified Inbox](tracker.md#connection-check-on-2026-12-20) used the
-  [bundled page](adr/0006-browser-inbox-previews.md). The first independent
-  [thread read](contracts/outlook-web.md#independent-read-checks-on-2026-12-20)
+  [bundled page](adr/0006-browser-inbox-previews.md). Independent
+  [thread and item reads](contracts/outlook-web.md#comparison-with-successful-outlook-web-reads)
   returned HTTP 401 with the original identity still verified. Check each remaining
   [independent read](adr/0007-independent-read-checks.md) separately on a
   controlled account. A possible alternative is

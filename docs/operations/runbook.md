@@ -115,13 +115,15 @@ account owner handles interactive sign-in. Stop on a policy refusal.
    identity check. Stop on a new login requirement or unexpected account.
    For a preview-only check, stop here. Closing the reader retains the
    managed profile. Perform restart or sign-out only when separately intended.
-4. Each independent check needs a controlled test message. If **Open one
+4. Both thread and item requests [returned HTTP 401](../contracts/outlook-web.md#independent-read-checks-on-2026-12-20)
+   on the tested account. Leave these operations disabled unless the
+   authorization situation changes. For a separately authorized test
+   use a controlled unread message. If **Open one
    Inbox message** appears on its preview, **F7** requests only that item.
    A successful read shows **Inbox message only**. Check for **Item body
    read verified** and **Plain text body received**. The absence of the
    button can mean there was no unambiguous local item ID.
-   **Enter** is a separate conversation request. Leave the previously
-   refused operation alone until an authorized path is available.
+   **Enter** is a separate conversation request.
    **Conversation read verified** can still mean a thread without text.
    An item body can also arrive via GetItem for missing thread text.
    **F8** independently tries the first All Inbox page. Only after
