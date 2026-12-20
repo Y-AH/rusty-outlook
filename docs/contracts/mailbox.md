@@ -118,6 +118,9 @@ selected destination. There is no inference of the previous parent.
 Discard the cached thread and destination cursor on dispatch. Rebuild
 the source prefix, named counts and first destination page. An ambiguous
 outcome or a missing destination row is never grounds for replay.
+If reconciliation fails, show that the change is unconfirmed, invalidate
+obsolete item and destination checkpoints and keep the last source list
+until a new server response settles the view.
 
 ## Synthetic persistence and synchronization
 
@@ -138,7 +141,7 @@ the conversation ID. Look up to one extra page within the eight-page cap
 if new arrivals push it past the previous prefix. A shifted boundary during
 refresh leaves the previous snapshot available for another F5. A saved
 offset of zero beside populated rows means the view needs a fresh first page. Rows outside the replacement prefix need paging again.
-Other cached threads stay in memory. Failed, unsupported or truncated threads cannot
+Other live threads follow the [session retention policy](../adr/0014-live-content-retention.md). Failed, unsupported or truncated threads cannot
 advance their sync state. Discard a rejected checkpoint even if its one
 replacement read is partial. A metadata-only item reply keeps the preview
 and leaves a retry available. Enter repairs one failed ID without replacing

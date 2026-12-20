@@ -21,6 +21,13 @@ Checked a second launch and clean child exit. In isolated Xwayland, inspected
 light and narrow dark layouts, mixed-direction text, automatic Archive paging
 through journal 100 and selection after refresh. Checked Ctrl+F search, result activation, folder destination picker and message actions on synthetic data in wide light and 680-pixel dark layouts. Accessibility bus unavailable.
 
+A subsequent no-flag launch at `32f793e` needed Microsoft sign-in, then
+verified the independent Inbox, conversation, text, item body, counts and
+automatic refresh. Both the installed executable and GNOME desktop entry
+forwarded a second launch. Physical focus remains compositor-dependent.
+No live writes or sends were performed. A trace of the isolated desktop
+demo at that revision showed no IPv4 or IPv6 socket or browser launch.
+
 ## Current work
 
 | ID | Work | Status | Evidence or next check |
@@ -183,7 +190,7 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 |---|---|---|
 | 0. Foundation | In progress | Complete remaining static review and list any narrowly scoped live checks. |
 | 1. Connectivity | Connected | Verify prompt-free restart, expiry, denial and local sign-out. |
-| 2. Sync and storage | Synthetic checks passed | Real storage is gated. Confirm deletion semantics and live checkpoint behavior before extending the cache. |
+| 2. Sync and storage | Synthetic checks passed | Live thread retention and eviction tested offline under ADR 0014. Verify invalidation and protection before offline storage. |
 | 3. Native reader | Live Inbox displayed | Physical GNOME scaling, accessibility and full thread display remain to be checked. |
 | 4. Reading and attachments | In progress | Text extraction, lists, tables, local search and HTTPS link recognition tested offline. Verify link opening, inline resources and downloads. |
 | Initial live reading | Complete | Continue daily-use work under ADR 0011. |

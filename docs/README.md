@@ -38,6 +38,7 @@ describes contribution and verification boundaries.
 - [ADR 0011 — Launch a single native mail application](adr/0011-desktop-mail.md)
 - [ADR 0012 — Scope and reconcile mailbox actions](adr/0012-mailbox-actions.md)
 - [ADR 0013 — Separate local composition from mailbox delivery](adr/0013-session-composition.md)
+- [ADR 0014 — Bound live content to a verified session](adr/0014-live-content-retention.md)
 
 ## Contracts
 

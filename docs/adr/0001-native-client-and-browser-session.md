@@ -22,7 +22,7 @@ sign-in and renewal unverified.
   authentication prompts and account policy enforcement to the browser.
 - Keep Outlook Web behavior behind a separate adapter. A HAR, copied
   authorization header or personal browser profile is never a runtime input.
-- Start with read-only mail. Treat even a read-state update as a mailbox write.
+- Treat even a read-state update as a mailbox write under [ADR 0012](0012-mailbox-actions.md).
 
 ## Consequences
 

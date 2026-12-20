@@ -1,11 +1,14 @@
 ---
-status: Accepted for experimental reads
+status: Accepted with automatic navigation under ADR 0011
 date: 2026-12-20
 ---
 
 # Check each independent read under the original session
 
-[ADR 0011](0011-desktop-mail.md) supersedes the initial product and launch restrictions.
+[ADR 0011](0011-desktop-mail.md) supersedes the initial manual triggers.
+The app now checks independent reads automatically. A selected startup
+conversation with unavailable thread access may fall back to its one
+verified message. All identity and response checks below still apply.
 
 ## Context
 

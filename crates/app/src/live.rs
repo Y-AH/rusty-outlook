@@ -1,6 +1,7 @@
 //! One serial worker owns the provider, mailbox and optional synthetic store.
 //! Cancellation closes a live pipe on shutdown. Switching views supersedes
 //! outstanding work without interrupting a framed Chromium response.
+mod retention;
 mod write;
 use crate::{
     demo,
@@ -554,6 +555,7 @@ fn run(
     let mut verified = checked;
     let mut confirmed_recheck = false;
     let mut confirmed_text = false;
+    let mut retention = retention::Retention::default();
     while !cancel.stop.load(Ordering::Acquire) {
         let mut request = match commands.recv_timeout(Duration::from_millis(100)) {
             Ok(request) => request,
@@ -714,6 +716,9 @@ fn run(
                     updates.send_blocking(Update::Stale(id, "Storage error · Showing last sync"));
                 break;
             }
+            if config.is_none() {
+                retention.apply(&mut candidate, &request.action);
+            }
             let refreshed = candidate.synced_at != mail.synced_at;
             mail = candidate;
             if config.is_none() {
@@ -796,8 +801,13 @@ impl Model {
                 self.state = Some(State::Connected);
             }
             Update::Stale(serial, status) if self.serial == serial => {
-                self.pending = None;
-                self.status = status;
+                self.status = match (self.pending.take(), self.mail.as_mut()) {
+                    (Some(Action::Write(change)), Some(mail)) => {
+                        change.invalidate(mail);
+                        "Change unconfirmed. Refresh to check before trying again."
+                    }
+                    _ => status,
+                };
             }
             Update::Limited(serial, access, status) => {
                 // A refusal applies to the whole session, even after navigation.
@@ -939,6 +949,36 @@ mod tests {
         let mut model = Model::default();
         model.apply(0, updates.recv_blocking().unwrap());
         (worker, updates, model)
+    }
+
+    #[test]
+    fn failed_reconciliation_retains_the_source_view_but_drops_stale_destination_data() {
+        let mail = demo::mailbox(false);
+        let destination: FolderId = "archive".parse().unwrap();
+        let conversation = mail.active_folder().unwrap().rows()[0].id.clone();
+        let mut model = Model {
+            mail: Some(mail),
+            pending: Some(Action::Write(Mutation::Move(
+                outlook_web::MoveConversation {
+                    conversation: conversation.clone(),
+                    destination: destination.clone(),
+                    role: outlook_web::FolderRole::Archive,
+                },
+            ))),
+            ..Default::default()
+        };
+        model.apply(0, Update::Stale(0, "Offline"));
+        assert!(model.status.contains("unconfirmed"));
+        assert!(model.pending.is_none());
+        let mail = model.mail.unwrap();
+        assert!(
+            mail.active_folder()
+                .unwrap()
+                .index_of(&conversation)
+                .is_some()
+        );
+        assert!(mail.thread(&conversation).is_none());
+        assert!(mail.folder(&destination).unwrap().rows().is_empty());
     }
 
     #[test]
