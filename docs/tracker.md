@@ -21,8 +21,47 @@ supports a status change. Keep live verification separate from local tests.
 | C02 | Interactive sign-in | Connected live | [2026-12-20 check](#connection-check-on-2026-12-20) at `0f992f4`. The managed browser session reached the read-only reader. |
 | C03 | Primary mailbox and read operations | Inbox previews verified live | The initial page came from `StartupData`. [Adapter fixtures](../crates/web/src/tests.rs) cover additional operations. Standalone page and thread retrieval still need live evidence. |
 | C04 | Native provider and session lifecycle | Tested offline | `ec386e8` and `5d9f45f`. [Worker tests](../crates/app/src/live.rs) cover superseded replies, cancellation, stale results, expiry and denial. Authenticated restart and sign-out remain pending. |
-| S01 | Synthetic persistence | Tested offline | `7f62745` and `d658ca4`. [Store tests](../crates/store/src/tests.rs) cover migrations from v1 and v2, rollback, invalid checkpoints, replay, body representations and isolation. |
+| S01 | Synthetic persistence | Tested offline | `7f62745` and `d658ca4`. [Store tests](../crates/store/src/tests.rs) cover migrations from v1, v2 and v3, rollback, invalid checkpoints, replay, body representations and isolation. |
 | D03 | Reader navigation and recovery | Tested offline | `42c93ab` and `eff8873`. Both continuation styles, restart, responsive layouts, themes, Arabic and English, selection and scroll retention exercised under nested Xwayland. |
+| C05 | Independent read checks from the initial Inbox | Tested offline | [ADR 0007](adr/0007-independent-read-checks.md) and the [independent read tests](../crates/web/src/tests.rs). Live authorization and effects are open. |
+| D04 | Reply context and expanded text | Tested offline | [Reading pane](../crates/app/src/desktop/reading.rs) and [reader checks](operations/runbook.md#check-the-desktop-reader). |
+
+## Independent reads and offline verification on 2026-12-20
+
+At `c4611cc` reproduced the previous 44 default and 51 desktop test passes.
+The running reader and its Chromium child predated the rebuilt executable.
+Left them running. No new live access or authenticated restart was tested.
+
+- `39e6201` and `e58a58c` cover sparse thread updates, rejected sync state,
+  protected content, truncated excerpts, single-item repair and body evidence.
+- `ef3db08` separates list, thread, item and count results. The synthetic
+  guarded demo opened a conversation before the All Inbox. Refusal retained
+  previews. Fixtures reject changed identity and expired access.
+- `a6c34a3` covers pipe timeout, browser loss and replaced profile parents.
+  `7e68f8e` covers shared snapshots with 5,000 rows and selection pushed
+  across a page boundary. `51ae30f` adds local text expansion, parent sender,
+  item delivery times and the synthetic-only v4 migration.
+
+At `e58a58c`, diff and formatting checks, both warning-denying Clippy runs,
+61 default and 71 desktop tests passed. Both installed Chrome 158.0.8127.88
+tests passed separately with temporary profiles. They covered protected
+text exclusion, cancellation during a pending command, restart, startup
+response isolation and refused requests. The browser tests use synthetic
+replies and loopback. They cannot establish service authorization.
+
+Ran the terminal and desktop demos in isolated state. Inspected synthetic
+GPUI screenshots under headless Mutter and Xwayland, including narrow and
+dark layouts, Arabic and English, quoted history, cross-folder messages,
+preview fallback, refusal, retry, cancellation and stale mail. The nested
+accessibility bus could not start. Screen-reader behavior is unverified.
+Traces of the terminal demo and ten desktop scenarios showed no IPv4 or
+IPv6 sockets or additional program launches by the demo. This covers
+the demo processes only.
+
+Two repaired messages survived an interrupted refresh and offline restart.
+Resumed Archive at 80 rows, loaded through journal 100, refreshed and
+reopened offline. SQLite contained 101 distinct Archive rows. Its quick
+check passed and the foreign key check found no violations.
 
 ## Connection check on 2026-12-20
 
@@ -108,9 +147,10 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 
 1. On the next [authorized launch](operations/runbook.md#check-the-experimental-connection),
    record the fixed read mode, manual refresh and first automatic identity
-   check. Confirm unread state, receipt suppression
-   and tracking protection independently. Test thread loading only when
-   the session supports authorized standalone reads.
+   check. On a controlled unread conversation, check Enter for a verified
+   thread and plain text, then F8 separately for an independent Inbox.
+   Confirm unread state, receipt suppression and tracking protection
+   independently. Stop on policy refusal.
 2. Check browser resume, expiry, policy refusal and cleanup with a signed-in
    account. Continue to use synthetic mail for cache recovery tests.
 3. Request targeted evidence only where the remaining uncertainty affects a
