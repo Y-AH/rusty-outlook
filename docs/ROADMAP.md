@@ -1,11 +1,13 @@
-# UI/UX redesign roadmap
+# Roadmap
 
-Redesign Rusty Outlook's desktop interface before adding new mailbox features.
-The native Rust backend ([ADR 0016](adr/0016-native-rust-http-and-token-vault.md)),
+Active milestones for Rusty Outlook, covering the desktop UI/UX redesign,
+cross-platform support and automated multi-platform releases. This roadmap is
+updated as milestones are completed. The native Rust backend
+([ADR 0016](adr/0016-native-rust-http-and-token-vault.md)),
 sensitivity-label enforcement ([ADR 0017](adr/0017-sensitivity-labels-and-compliant-send.md))
 and encrypted offline cache ([ADR 0018](adr/0018-protected-mailbox-cache.md))
-remain the foundation. The [tracker](tracker.md) owns progress and the
-[implementation plan](plan.md) records the original functional milestones.
+remain the foundation. The [tracker](tracker.md) owns verification status and
+the [implementation plan](plan.md) records the original functional milestones.
 
 ## Design principles and boundaries
 
@@ -34,6 +36,8 @@ remain the foundation. The [tracker](tracker.md) owns progress and the
 | Compose | Full-screen empty form, inline sensitivity chips, scattered formatting buttons, local-only recipient autocomplete (cannot find colleagues in company directory) and a hidden Send button when prerequisites are unmet. | Milestone 4 | High |
 | Calendar | Raw UTC timestamps, dense ungrouped rows, one list mode and unused right-pane space. | Milestone 5 | High |
 | Navigation & search | Flat folder list giving equal weight to technical folders, inconsistent action placement, local-only folder search and a permanent status bar. | Milestone 2 | Medium |
+| Cross-platform support | Linux-only keyring (`oo7`), `XDG_*` paths, `rustix` UID/POSIX checks, Unix single-instance socket, POSIX signals and hardcoded `/usr/bin` browser discovery prevent macOS and Windows builds. | Milestone 7 | Medium |
+| Packaging & releases | Manual per-user Linux install script only; no cross-platform CI matrix, native installers/bundles, checksums, provenance attestations or automated tag-driven GitHub Releases. | Milestone 8 | Medium |
 
 ## Architecture boundaries
 
@@ -45,10 +49,13 @@ remain the foundation. The [tracker](tracker.md) owns progress and the
 | Compose & directory | `crates/web/src/people.rs`, `crates/app/src/desktop/compose.rs`, `compose/mailbox.rs` | Focused compose card, full company directory + mailbox people search (`/search/api/v1/suggestions`), persistent Send button with clear disabled reason, sensitivity dropdown and integrated formatting bar. |
 | Calendar | `crates/app/src/desktop/calendar.rs` | Local timezone display (`jiff::Zoned`), day-grouped Agenda and 7-day Week views, RSVP card and local-time personal event form. |
 | Settings & polish | `crates/app/src/desktop/settings.rs`, `panes.rs` | Settings/Account popover, shortcut sheet, responsive 680–2560 px breakpoints and RTL/contrast verification. |
+| Platform abstraction | `crates/web/src/{vault,pipe,profile}.rs`, `crates/store/src/protected.rs`, `crates/app/src/desktop/instance.rs` | Cross-platform credential store (Secret Service, Keychain, Credential Manager), OS app directories, file security, single-instance IPC, browser discovery/CDP transport and URL opening. |
+| CI & release pipeline | `.github/workflows/{ci,release}.yaml`, `packaging/`, `scripts/` | Multi-platform verification matrix, Linux/macOS/Windows packaging scripts, `git-cliff` release notes, checksums, provenance attestations and GitHub Release publishing. |
 
-Recommended order: `1 → 3 → 2 → 4 → 5 → 6` (putting Milestone 3 right after the
-design system fixes the three critical reading-pane issues first), or
-sequentially `1 → 2 → 3 → 4 → 5 → 6`. Commit and verify after each milestone.
+Recommended order: `1 → 3 → 2 → 4 → 5 → 6 → 7 → 8` (putting Milestone 3 right
+after the design system fixes the three critical reading-pane issues first), or
+sequentially `1 → 2 → 3 → 4 → 5 → 6 → 7 → 8`. Commit and verify after each
+milestone.
 
 ## Milestone 1 — Design system, components and realistic fixtures
 
@@ -190,3 +197,70 @@ conversion, duration labels and day grouping across timezones.
 network verification, and live smoke checks confirm readable HTML mail,
 compact attachments, meeting invite cards, compliant Send and localized
 Calendar.
+
+## Milestone 7 — Cross-platform support (Linux, macOS and Windows)
+
+1. Abstract secret storage in `crates/web/src/vault.rs` and
+   `crates/store/src/protected.rs` behind a platform credential backend
+   supporting Linux Secret Service, macOS Keychain and Windows Credential
+   Manager while preserving ChaCha20-Poly1305 encryption at rest and clean
+   local sign-out.
+2. Replace Linux-only `XDG_*` lookups and `rustix` UID/POSIX checks with
+   per-OS application data/state/runtime directories (`XDG_*` on Linux,
+   `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows) and
+   platform-appropriate private file creation and atomic writes.
+3. Gate Unix domain socket single-instance activation
+   (`crates/app/src/desktop/instance.rs`) and POSIX signal handling
+   (`signal-hook` in `crates/app/src/desktop.rs`) with native macOS and
+   Windows equivalents.
+4. Expand managed sign-in browser discovery and CDP transport in
+   `crates/web/src/pipe.rs` beyond Linux `/usr/bin` paths to cover Chrome,
+   Chromium and Edge on macOS and Windows, and use platform URL openers
+   (`xdg-open`, `open`, Windows shell open) for reviewed HTTPS links.
+5. Move OS-specific Cargo dependencies and features (`gpui_platform`
+   `wayland`/`x11`, `jiff` `tzdb-zoneinfo`, `oo7`, `rustix`, `signal-hook`)
+   behind target-specific `[target.'cfg(...)'.dependencies]` sections so the
+   workspace compiles cleanly on Linux, macOS and Windows.
+
+**Exit check.** `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked` and `--demo` pass on Linux, macOS and Windows
+with offline tests covering credential storage abstraction, OS path resolution
+and browser discovery.
+
+## Milestone 8 — Automated multi-platform builds, packaging and releases
+
+Modeled after [Rusty Teams](https://github.com/danieldaeschle/rusty-teams)'s
+build and release pipeline.
+
+1. Expand `.github/workflows/ci.yaml` into a multi-platform verification matrix
+   (Linux, macOS Apple Silicon, Windows `x86_64` and `arm64`) plus dependency
+   and packaging lint checks. Keep PR verification separate from release
+   publishing and update `AGENTS.md` to reflect the two workflows.
+2. Add reproducible platform packaging scripts under `packaging/` and
+   `scripts/`:
+   - **Linux** (built on an older LTS baseline such as `ubuntu-22.04` for
+     broad glibc compatibility): release tarball + bare binary, AppImage (with
+     `.zsync`), `.deb` and `.rpm` (via `nfpm`), Arch `.pkg.tar.zst` and
+     Flatpak bundle with validated `.desktop` and AppStream metadata.
+   - **macOS** (`aarch64-apple-darwin`): `.app` bundle with icon, `.zip`
+     archive and a Homebrew cask (`Casks/rusty-outlook.rb`) automatically
+     updated on stable releases.
+   - **Windows** (`x86_64` and `arm64`): standalone `.exe` binaries (and
+     optional installer).
+3. Add a tag-driven release workflow (`.github/workflows/release.yaml`)
+   triggered on `v*` tags (marking `-` tags as pre-releases) and
+   `workflow_dispatch` that collects platform artifacts without hiding
+   available builds if one target fails, signs release binaries with Ed25519
+   (`.sig`), generates release notes from Conventional Commits (`git-cliff`),
+   publishes `SHA256SUMS` and GitHub build provenance attestations
+   (`actions/attest-build-provenance`), creates the GitHub Release and bumps
+   the Homebrew cask on stable tags.
+4. Add an in-app update checker and self-updater that verifies Ed25519 `.sig`
+   signatures against the embedded release public key before applying updates.
+
+**Exit check.** A dry-run (`workflow_dispatch`) and a tagged pre-release
+(`v*-rc.1`) produce verified Linux (`tar.gz`, AppImage + `.zsync`, `.deb`,
+`.rpm`, Arch, Flatpak), macOS (`.zip` + Homebrew cask) and Windows (`x86_64`
+and `arm64`) artifacts, `.sig` signatures, `SHA256SUMS`, build provenance
+attestations and release notes on GitHub Releases, with clean install/launch
+and signature-verified update checks.
