@@ -30,6 +30,7 @@ pub enum Action {
     Write(Mutation),
     Draft(Arc<outlook_web::DraftCommand>),
     Transfer(Arc<outlook_web::Transfer>),
+    Calendar(Arc<outlook_web::CalendarCommand>),
     More,
     Thread(ConversationId),
     Message(ConversationId, ItemId),
@@ -70,6 +71,7 @@ impl Mode {
             Action::Write(_) | Action::Draft(_) | Action::Transfer(_) => {
                 !self.startup_page && self.access.lists == Access::Verified
             }
+            Action::Calendar(_) => true,
             Action::OpenInbox => self.startup_page && self.access.lists != Access::Unavailable,
             Action::More => !self.startup_page && self.access.lists == Access::Verified,
             Action::Thread(_) => self.access.threads != Access::Unavailable,
@@ -93,6 +95,7 @@ struct Request {
 pub enum Update {
     Transfer(u64, outlook_web::TransferResult),
     Draft(u64, Box<outlook_web::DraftResult>),
+    Calendar(u64, Box<outlook_web::CalendarResult>),
     SigningIn,
     Snapshot {
         serial: u64,
@@ -322,7 +325,7 @@ impl Source {
         let mut status = "Up to date";
         let current = || cancel.current(request.serial);
         match &request.action {
-            Action::Write(_) | Action::Draft(_) | Action::Transfer(_) => {
+            Action::Write(_) | Action::Draft(_) | Action::Transfer(_) | Action::Calendar(_) => {
                 return Err(Error::Protocol);
             } // Never enter the retry loop.
             Action::OpenInbox => {
@@ -708,6 +711,64 @@ fn run(
         }
         // A write is dispatched at most once. Only reconciliation reads
         // may enter the retry loop below, even after an ambiguous result.
+        if let Action::Calendar(command) = &request.action {
+            let result = match &mut source {
+                Source::Browser(session) => match session.calendar(command) {
+                    Ok(res) => res,
+                    Err(Error::Offline) => {
+                        let _ = updates
+                            .send_blocking(Update::Stale(id, "Offline · Could not reach calendar"));
+                        continue;
+                    }
+                    Err(Error::WriteUnconfirmed | Error::Checkpoint | Error::Protocol) => {
+                        let _ = updates.send_blocking(Update::Stale(
+                            id,
+                            "Calendar request could not be confirmed",
+                        ));
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                },
+                Source::OfflineCache => {
+                    let _ =
+                        updates.send_blocking(Update::Stale(id, "Calendar unavailable offline"));
+                    continue;
+                }
+                Source::Synthetic(_) => match &**command {
+                    outlook_web::CalendarCommand::LoadRange { .. } => {
+                        outlook_web::CalendarResult::Loaded {
+                            folders: vec![outlook_core::calendar::CalendarFolder {
+                                id: "demo-cal".parse().unwrap(),
+                                name: "Calendar".into(),
+                            }],
+                            events: vec![outlook_core::calendar::CalendarEvent {
+                                id: "demo-ev-1".parse().unwrap(),
+                                folder_id: "demo-cal".parse().unwrap(),
+                                subject: "Design sync (demo)".into(),
+                                start: "2026-12-21T10:00:00Z".into(),
+                                end: "2026-12-21T10:30:00Z".into(),
+                                all_day: false,
+                                cancelled: false,
+                                is_meeting: true,
+                                is_organizer: false,
+                                response: outlook_core::calendar::EventResponse::NoResponseReceived,
+                                location: Some("Studio Room".into()),
+                                organizer: Some("Sam Rivera".into()),
+                                preview: "Synthetic demo meeting".into(),
+                            }],
+                        }
+                    }
+                    outlook_web::CalendarCommand::Respond { .. } => {
+                        outlook_web::CalendarResult::Responded
+                    }
+                    outlook_web::CalendarCommand::Create(_) => {
+                        outlook_web::CalendarResult::Created("demo-ev-new".parse().unwrap())
+                    }
+                },
+            };
+            let _ = updates.send_blocking(Update::Calendar(id, Box::new(result)));
+            continue;
+        }
         if let Action::Transfer(task) = &request.action {
             let Source::Browser(session) = &mut source else {
                 let _ = updates.send_blocking(Update::Stale(id, "Files unavailable offline"));

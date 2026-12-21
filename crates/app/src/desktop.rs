@@ -1,4 +1,5 @@
 mod actions;
+mod calendar;
 mod compose;
 mod files;
 mod instance;
@@ -138,6 +139,7 @@ pub fn run(config: Option<Config>) -> ExitCode {
                         LIGHT
                     },
                     composer: None,
+                    calendar: calendar::CalendarState::default(),
                     choosing_destination: false,
                     review_link: None,
                     auto_page: true,
@@ -208,6 +210,7 @@ struct Position {
 struct Reader {
     review_link: Option<url::Url>,
     composer: Option<Box<compose::Composer>>,
+    calendar: calendar::CalendarState,
     choosing_destination: bool,
     auto_page: bool,
     auto_read: bool,
@@ -293,6 +296,7 @@ impl Reader {
         self.expanded = false;
         self.review_link = None;
         self.composer = None;
+        self.calendar = calendar::CalendarState::default();
         self.choosing_destination = false;
         self.auto_read = false;
         self.auto_read_request = None;
@@ -324,7 +328,15 @@ impl Reader {
                             return;
                         }
                         if let live::Update::Draft(id, result) = update {
-                            if id == reader.model.serial {reader.finish_draft(*result,cx);}
+                            if id == reader.model.serial {
+                                reader.finish_draft(*result, cx);
+                            }
+                            return;
+                        }
+                        if let live::Update::Calendar(id, result) = update {
+                            if id == reader.model.serial {
+                                reader.finish_calendar(*result, cx);
+                            }
                             return;
                         }
                         let sending = matches!(
@@ -434,6 +446,7 @@ impl Reader {
         self.search = None;
         self.review_link = None;
         self.composer = None;
+        self.calendar = calendar::CalendarState::default();
         self.choosing_destination = false;
         self.auto_read = false;
         self.auto_read_request = None;
@@ -680,6 +693,9 @@ impl Reader {
         }
         if self.composing() {
             self.compose_key(key, cx);
+            return;
+        }
+        if self.calendar_key(key, cx) {
             return;
         }
         if key.modifiers.control && key.key == "n" {
@@ -1233,23 +1249,30 @@ impl Render for Reader {
                 )
             })
             .when(self.composing(), |d| d.child(self.composition(cx)))
-            .when(self.model.mail.is_some() && !self.composing(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .when(!self.compact || self.drawer, |d| d.child(self.sidebar(cx)))
-                        .when(!self.compact, |d| {
-                            d.child(self.divider(Divider::Folders, cx))
-                        })
-                        .when(!self.compact || !self.drawer, |d| {
-                            d.child(self.conversations(cx))
-                        })
-                        .when(!self.compact, |d| d.child(self.divider(Divider::List, cx)))
-                        .child(self.reading_pane(cx)),
-                )
-            })
+            .when(
+                self.model.mail.is_some() && !self.composing() && self.calendar.open,
+                |d| d.child(self.calendar_view(cx)),
+            )
+            .when(
+                self.model.mail.is_some() && !self.composing() && !self.calendar.open,
+                |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .when(!self.compact || self.drawer, |d| d.child(self.sidebar(cx)))
+                            .when(!self.compact, |d| {
+                                d.child(self.divider(Divider::Folders, cx))
+                            })
+                            .when(!self.compact || !self.drawer, |d| {
+                                d.child(self.conversations(cx))
+                            })
+                            .when(!self.compact, |d| d.child(self.divider(Divider::List, cx)))
+                            .child(self.reading_pane(cx)),
+                    )
+                },
+            )
             .when(self.model.mail.is_none(), |d| {
                 let state = self.model.state.unwrap_or(State::SignedOut);
                 let unauthorized = state == State::Failed(outlook_web::Error::StartupUnauthorized);
@@ -1464,17 +1487,29 @@ impl Reader {
             .when(self.model.mail.is_some() && !self.composing(), |d| {
                 d.when(!self.writing(), |d| {
                     d.child(self.read_button(
-                        "new-mail",
-                        if self.composer.is_some() {
-                            "Resume draft"
+                        "toggle-calendar",
+                        if self.calendar.open {
+                            "Mail"
                         } else {
-                            "New mail"
+                            "Calendar"
                         },
-                        Self::start_mail,
+                        Self::toggle_calendar,
                         cx,
                     ))
+                    .when(!self.calendar.open, |d| {
+                        d.child(self.read_button(
+                            "new-mail",
+                            if self.composer.is_some() {
+                                "Resume draft"
+                            } else {
+                                "New mail"
+                            },
+                            Self::start_mail,
+                            cx,
+                        ))
+                    })
                 })
-                .child(self.search_field(cx))
+                .when(!self.calendar.open, |d| d.child(self.search_field(cx)))
             })
             .when(
                 self.compact && self.model.mail.is_some() && !self.composing(),

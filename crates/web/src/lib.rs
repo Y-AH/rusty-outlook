@@ -4,7 +4,9 @@
 mod actions;
 mod attachments;
 mod auth;
+mod calendar;
 pub use attachments::{Transfer, TransferResult, safe_name};
+pub use calendar::{CalendarCommand, CalendarResult};
 mod compose;
 pub use actions::{FolderRole, MoveConversation, ReadScope, SetFlag, SetRead};
 pub use compose::{DraftCommand, DraftResult, SavedDraft, Version};
@@ -179,6 +181,10 @@ trait Transport {
 
     fn label_policy(&mut self) -> Result<Option<Value>> {
         Ok(None)
+    }
+
+    fn calendar(&mut self, _request: Value, _is_write: bool) -> Result<Value> {
+        Err(Error::ReadUnavailable)
     }
 }
 

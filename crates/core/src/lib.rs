@@ -1,5 +1,6 @@
 //! Mailbox rules shared by the desktop client and offline tests.
 
+pub mod calendar;
 pub mod compose;
 mod id;
 mod mailbox;

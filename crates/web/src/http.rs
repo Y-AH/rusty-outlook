@@ -614,6 +614,10 @@ impl<K: KeyStore> Transport for HttpTransport<K> {
             Err(_) => Ok(None),
         }
     }
+
+    fn calendar(&mut self, request: Value, is_write: bool) -> Result<Value> {
+        self.dispatch(request, status_error, !is_write)
+    }
 }
 
 /// Build the `attachments.office.net` download URL observed in the 2026-12-21
