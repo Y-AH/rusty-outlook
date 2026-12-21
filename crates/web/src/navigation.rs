@@ -3,7 +3,8 @@ use crate::{Error, Result};
 use serde_json::Value;
 use url::Url;
 
-pub(super) const START: &str = "https://outlook.office.com/owa/";
+#[cfg(test)]
+const START: &str = "https://outlook.office.com/owa/";
 // Exact Microsoft sign-in origins only. Chrome handles the choice of
 // authenticator, including phone passkeys. No WebAuthn interception.
 const LOGIN_ORIGINS: &[&str] = &[
@@ -52,12 +53,7 @@ pub(super) enum Destination {
     Block,
 }
 
-pub(super) fn destination(
-    url: &str,
-    document: bool,
-    main: bool,
-    interactive: bool,
-) -> Result<Destination> {
+pub(super) fn destination(url: &str, document: bool, main: bool) -> Result<Destination> {
     if denied(url) {
         return Err(Error::AccessDenied);
     }
@@ -67,7 +63,7 @@ pub(super) fn destination(
     if login_document(url) {
         return Ok(Destination::Login);
     }
-    if (main && landing(url)) || (interactive && callback(url)) {
+    if (main && landing(url)) || callback(url) {
         return Ok(Destination::Outlook);
     }
     // An optional frame cannot take down the top-level login page.
@@ -172,7 +168,7 @@ mod tests {
         for origin in LOGIN_ORIGINS {
             let url = format!("{origin}/common/login");
             for main in [true, false] {
-                assert_eq!(destination(&url, true, main, true), Ok(Destination::Login));
+                assert_eq!(destination(&url, true, main), Ok(Destination::Login));
             }
             assert!(!landing(&url));
             assert!(boot_policy().contains(origin));
@@ -185,24 +181,14 @@ mod tests {
             "https://login.microsoft.com:8443/",
             "https://untrusted.invalid/",
         ] {
-            assert_eq!(
-                destination(bad, true, true, true),
-                Err(Error::LoginDestination)
-            );
-            assert_eq!(destination(bad, true, false, true), Ok(Destination::Block));
+            assert_eq!(destination(bad, true, true), Err(Error::LoginDestination));
+            assert_eq!(destination(bad, true, false), Ok(Destination::Block));
         }
-        assert_eq!(
-            destination(START, true, false, true),
-            Ok(Destination::Block)
-        );
-        assert_eq!(
-            destination(START, true, true, true),
-            Ok(Destination::Outlook)
-        );
+        assert_eq!(destination(START, true, false), Ok(Destination::Block));
+        assert_eq!(destination(START, true, true), Ok(Destination::Outlook));
         assert_eq!(
             destination(
                 "https://login.microsoft.com/?error=access_denied",
-                true,
                 true,
                 true
             ),
@@ -210,18 +196,14 @@ mod tests {
         );
         let mutation = "https://outlook.office.com/owa/service.svc?action=UpdateItem";
         assert_eq!(
-            destination(mutation, true, true, true),
+            destination(mutation, true, true),
             Err(Error::OutlookDestination)
         );
-        assert_eq!(
-            destination(mutation, false, true, true),
-            Ok(Destination::Block)
-        );
+        assert_eq!(destination(mutation, false, true), Ok(Destination::Block));
         assert_eq!(
             destination(
                 "https://outlook.office.com/owa/startupdata.ashx",
                 false,
-                true,
                 true
             ),
             Ok(Destination::Block)

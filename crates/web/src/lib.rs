@@ -193,6 +193,10 @@ impl<T: Transport> Service<T> {
                 e
             }
         })?;
+        Self::from_startup(transport, startup)
+    }
+
+    fn from_startup(transport: T, startup: Startup) -> Result<(Self, Inbox)> {
         let folder = startup.inbox.clone();
         let (identity, mut inbox) = startup.into_inbox()?;
         let mut service = Self {
@@ -477,6 +481,7 @@ impl Session {
     ) -> Result<(Self, Inbox)> {
         let browser = browser::Browser::open(cancelled, !interactive)?;
         let (mut service, inbox) = Service::connect(browser)?;
+        service.transport.connected()?;
         if interactive {
             // Keep this exact session. Closing the browser here can discard
             // session cookies before the first mailbox view is published.

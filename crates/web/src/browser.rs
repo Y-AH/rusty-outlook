@@ -7,8 +7,7 @@ use std::{
 use url::Url;
 
 use crate::navigation::{
-    Destination, START, boot_policy, callback, denied, destination, handoff, landing,
-    outlook_origin,
+    Destination, boot_policy, callback, denied, destination, handoff, landing, outlook_origin,
 };
 use crate::{Error, Read, Result, Startup, Transport, pipe::Pipe, profile::Profile, wire};
 
@@ -98,8 +97,7 @@ fn attach_auth(mut request: Value, auth: Option<&SessionAuth>) -> Value {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Navigation {
-    Resume,
-    Interactive,
+    Initial,
     Recheck,
     #[cfg(test)]
     Synthetic,
@@ -143,11 +141,6 @@ impl Browser {
         let pipe = Pipe::launch(Profile::open()?, cancelled, headless)?;
         let mut browser = Self::attach(pipe)?;
         browser.headless = headless;
-        if !headless {
-            // Preserve the interactive entry point and inert handoff. The
-            // browser, including MFA, remains under Microsoft's control.
-            browser.sign_in(Navigation::Resume)?;
-        }
         Ok(browser)
     }
 
@@ -199,6 +192,10 @@ impl Browser {
         })
     }
 
+    pub(super) fn connected(&self) -> Result<()> {
+        self.pipe.profile().clear_prompt()
+    }
+
     pub(super) fn minimize(&mut self) {
         let Ok(result) = self.pipe.call(
             None,
@@ -220,13 +217,29 @@ impl Browser {
         self.pipe.call(Some(&self.session), method, params)
     }
 
+    // Both launch modes use the same guarded Mail entry. Never start a
+    // second navigation to recover from a login or authorization failure.
+    fn bootstrap(&mut self, mode: Navigation) -> Result<Startup> {
+        match self.sign_in(mode) {
+            Ok(startup) => startup.ok_or(Error::StartupResponse),
+            Err(
+                e @ (Error::InteractionRequired
+                | Error::LoginTimeout
+                | Error::StartupExpired
+                | Error::Expired),
+            ) => {
+                self.pipe.profile().record_prompt()?;
+                Err(e)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     fn sign_in(&mut self, mode: Navigation) -> Result<Option<Startup>> {
         // Never reuse authorization across a new navigation or account check.
         self.auth = None;
-        let interactive = mode != Navigation::Resume;
         let (start, synthetic) = match mode {
-            Navigation::Resume => (START, false),
-            Navigation::Interactive | Navigation::Recheck => {
+            Navigation::Initial | Navigation::Recheck => {
                 ("https://outlook.office.com/mail/", false)
             }
             #[cfg(test)]
@@ -302,9 +315,9 @@ impl Browser {
                     let main = p["frameId"] == main_frame;
                     let pending = p["responseStatusCode"].is_null();
                     if let Some(target) = &local_landing {
-                        // Do not round-trip through START again. The only
-                        // allowed navigation is fulfilled locally below.
-                        if !pending
+                        // Only the exact local handoff may replace Mail.
+                        if parked
+                            || !pending
                             || !main
                             || !doc
                             || url != target
@@ -313,6 +326,8 @@ impl Browser {
                             self.block(request)?;
                             continue;
                         }
+                        self.document(request, INERT_POLICY, LANDING)?;
+                        parked = true;
                     } else if pending {
                         #[cfg(test)]
                         if synthetic && main && doc && url == start {
@@ -325,7 +340,7 @@ impl Browser {
                             )?;
                             continue;
                         }
-                        let route = destination(url, doc, main, interactive)?;
+                        let route = destination(url, doc, main)?;
                         if mode == Navigation::Recheck && main && route == Destination::Login {
                             return Err(Error::InteractionRequired);
                         }
@@ -359,14 +374,9 @@ impl Browser {
                             self.block(request)?;
                         }
                         continue;
-                    } else if self.continue_outlook(p, url, interactive)? {
-                        continue;
+                    } else {
+                        self.continue_outlook(p, url)?;
                     }
-                    if !main || !doc || parked {
-                        return Err(Error::Protocol);
-                    }
-                    self.document(request, INERT_POLICY, LANDING)?;
-                    parked = true;
                 }
                 Some("Page.frameNavigated") if p["frame"]["parentId"].is_null() => {
                     let frame = &p["frame"];
@@ -390,10 +400,10 @@ impl Browser {
                     if frame["id"] != main_frame {
                         return Err(Error::Browser);
                     }
-                    if parked && landing(&url) && local_landing.as_ref().is_none_or(|v| *v == url) {
+                    if parked && landing(&url) && local_landing.as_ref() == Some(&url) {
                         break main_frame;
                     }
-                    bootstrap_origin = if interactive && landing(&url) {
+                    bootstrap_origin = if landing(&url) {
                         Some(
                             Url::parse(&url)
                                 .map_err(|_| Error::Protocol)?
@@ -497,8 +507,7 @@ impl Browser {
         Ok(())
     }
 
-    // Return false only for a supported document to replace with LANDING.
-    fn continue_outlook(&mut self, p: &Value, url: &str, interactive: bool) -> Result<bool> {
+    fn continue_outlook(&mut self, p: &Value, url: &str) -> Result<()> {
         let code = p["responseStatusCode"].as_u64().ok_or(Error::Protocol)?;
         let request = &p["requestId"];
         if matches!(code, 301 | 302 | 303 | 307 | 308) {
@@ -507,25 +516,23 @@ impl Browser {
                 "Fetch.continueRequest",
                 json!({"requestId":request}),
             )?;
-            return Ok(true);
+            return Ok(());
         }
         status(code)?;
-        if !(landing(url) || (interactive && callback(url))) {
+        if !(landing(url) || callback(url)) {
             return Err(Error::OutlookDestination);
         }
-        if interactive {
-            let mut headers = p["responseHeaders"]
-                .as_array()
-                .ok_or(Error::Protocol)?
-                .clone();
-            headers.push(json!({"name":"Content-Security-Policy","value":boot_policy()}));
-            self.pipe.send(
-                Some(&self.session),
-                "Fetch.continueResponse",
-                json!({"requestId":request,"responseCode":200,"responseHeaders":headers}),
-            )?;
-        }
-        Ok(interactive)
+        let mut headers = p["responseHeaders"]
+            .as_array()
+            .ok_or(Error::Protocol)?
+            .clone();
+        headers.push(json!({"name":"Content-Security-Policy","value":boot_policy()}));
+        self.pipe.send(
+            Some(&self.session),
+            "Fetch.continueResponse",
+            json!({"requestId":request,"responseCode":200,"responseHeaders":headers}),
+        )?;
+        Ok(())
     }
 
     pub fn alive(&mut self) -> Result<()> {
@@ -592,25 +599,11 @@ impl Transport for Browser {
     }
 
     fn startup(&mut self) -> Result<Startup> {
-        if self.context == 0 {
-            // Resume through the mail bootstrap itself. A fresh /owa/ probe
-            // can redirect to login before Outlook attempts silent recovery.
-            return self
-                .sign_in(Navigation::Interactive)?
-                .ok_or(Error::StartupResponse);
-        }
-        match self.fetch(Read::Startup, startup_status) {
-            Err(Error::StartupUnauthorized | Error::StartupExpired | Error::StartupRedirect) => {
-                self.sign_in(Navigation::Interactive)?
-                    .ok_or(Error::StartupResponse)
-            }
-            result => wire::startup(&result?),
-        }
+        self.bootstrap(Navigation::Initial)
     }
 
     fn recheck(&mut self) -> Result<Startup> {
-        self.sign_in(Navigation::Recheck)?
-            .ok_or(Error::StartupResponse)
+        self.bootstrap(Navigation::Recheck)
     }
 
     fn read(&mut self, read: Read<'_>) -> Result<Value> {
@@ -888,7 +881,10 @@ mod tests {
             mark.validate_result(&reply).unwrap();
             let data = browser.read(Read::Startup).unwrap();
             assert!(data["owaUserConfig"]["unrelated"].is_null());
-            let (mut service, inbox) = crate::Service::connect(browser).unwrap();
+            // Stay in the isolated synthetic document. Real startup would
+            // navigate away and lose the mocked fetch implementation.
+            let startup = wire::startup(&browser.read(Read::Startup).unwrap()).unwrap();
+            let (mut service, inbox) = crate::Service::from_startup(browser, startup).unwrap();
             let folder = inbox.mail.active_folder().unwrap();
             assert_eq!(folder.rows().len(), 2);
             assert_eq!(service.folders().unwrap()[0].unread, Some(9));

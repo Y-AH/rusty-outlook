@@ -21,12 +21,12 @@ pub(super) struct Pipe {
     cancelled: Arc<AtomicBool>,
     serial: u64,
     page: Option<String>,
-    _profile: Profile,
+    profile: Profile,
 }
 
 impl Pipe {
     pub fn launch(profile: Profile, cancelled: Arc<AtomicBool>, headless: bool) -> Result<Self> {
-        profile.ensure_idle()?;
+        profile.check_launch(headless)?;
         if cancelled.load(Ordering::Relaxed) {
             return Err(Error::Browser);
         }
@@ -94,8 +94,12 @@ impl Pipe {
             cancelled,
             serial: 0,
             page: None,
-            _profile: profile,
+            profile,
         })
+    }
+
+    pub fn profile(&self) -> &Profile {
+        &self.profile
     }
 
     pub fn watch_pages(&mut self, target: &str) -> Result<()> {
@@ -252,7 +256,7 @@ mod tests {
                 cancelled: Arc::new(AtomicBool::new(false)),
                 serial: 0,
                 page: Some("main".into()),
-                _profile: Profile::at(&root).unwrap(),
+                profile: Profile::at(&root).unwrap(),
             };
             if frame == "EOF" {
                 drop(peer);

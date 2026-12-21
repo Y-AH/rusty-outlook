@@ -247,14 +247,10 @@ impl Reader {
                         if reader.model.pending.is_some() || reader.signing_out {
                             return;
                         }
-                        match reader.model.state {
-                            Some(State::Connected) => reader.refresh(cx),
-                            Some(State::Failed(
-                                outlook_web::Error::Offline
-                                | outlook_web::Error::RecheckFailed
-                                | outlook_web::Error::BootstrapTimeout,
-                            )) => reader.connect(cx),
-                            _ => {}
+                        // A timer may refresh an existing mailbox, never
+                        // replace its browser or initiate another sign-in.
+                        if reader.model.state == Some(State::Connected) {
+                            reader.refresh(cx);
                         }
                     })
                     .is_err()
@@ -274,6 +270,7 @@ impl Reader {
                     | State::Failed(
                         outlook_web::Error::InteractionRequired
                             | outlook_web::Error::Expired
+                            | outlook_web::Error::LoginTimeout
                             | outlook_web::Error::StartupExpired
                     )
             )
@@ -659,6 +656,10 @@ impl Reader {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if key.modifiers.control && key.key == "m" {
+            window.minimize_window();
+            return;
+        }
         if key.modifiers.control && key.key == "w" {
             if self.allow_close(cx) {
                 window.remove_window();
@@ -1485,6 +1486,18 @@ impl Reader {
             )
             .when(client, |d| {
                 d.child(
+                    line()
+                        .id("minimize")
+                        .size_7()
+                        .rounded_full()
+                        .bg(rgb(self.colors.sidebar))
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(hover)))
+                        .child(icon("M6 17h12", self.colors.ink))
+                        .on_click(|_, window, _| window.minimize_window()),
+                )
+                .child(
                     line()
                         .id("close")
                         .size_7()

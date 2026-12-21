@@ -125,3 +125,55 @@ fn exercise_startup(headers: Value, status: u16, expected: Option<Error>) {
         .unwrap();
     assert_eq!(rejected["result"]["value"], true);
 }
+
+#[test]
+#[ignore = "requires installed Chrome or Chromium and loopback"]
+fn browser_keeps_persistent_site_state_across_clean_exit() {
+    // A local site sets a disposable persistent cookie. The app never
+    // imports any session state or supplies credentials to either child.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("test");
+    for returning in [false, true] {
+        let profile = Profile::at(&root).unwrap();
+        let pipe = Pipe::launch(profile, Arc::default(), true).unwrap();
+        let mut browser = Browser::attach(pipe).unwrap();
+        // Use a new port so a previous speculative connection cannot
+        // satisfy this visit. Persistent cookies are scoped to the host.
+        let local = TcpListener::bind("127.0.0.1:0").unwrap();
+        local.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/check", local.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut socket = loop {
+                if let Ok((socket, _)) = local.accept() {
+                    break socket;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut bytes = Vec::new();
+            while !bytes.ends_with(b"\r\n\r\n") {
+                let mut buf = [0; 1024];
+                let n = socket.read(&mut buf).unwrap();
+                assert!(n > 0 && bytes.len() < 16384);
+                bytes.extend_from_slice(&buf[..n]);
+            }
+            let present = String::from_utf8(bytes)
+                .unwrap()
+                .lines()
+                .any(|line| line.eq_ignore_ascii_case("Cookie: synthetic=present"));
+            write!(socket,"HTTP/1.1 200 OK\r\nSet-Cookie: synthetic=present; Max-Age=3600; HttpOnly; SameSite=Lax\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+            present
+        });
+        browser.call("Page.enable", json!({})).unwrap();
+        browser.call("Page.navigate", json!({"url":url})).unwrap();
+        assert_eq!(server.join().unwrap(), returning);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while browser.pipe.next(deadline).unwrap()["method"] != "Page.loadEventFired" {}
+        drop(browser);
+    }
+    Profile::at(&root).unwrap().ensure_idle().unwrap();
+}

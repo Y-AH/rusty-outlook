@@ -3,6 +3,7 @@ use std::{
     fs::{self, DirBuilder, File},
     os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
 use crate::{Error, Result};
@@ -17,7 +18,51 @@ pub(super) struct Profile {
 
 const MARKER: &str = ".rusty-outlook-profile-v1";
 
+// A timestamp only. Chromium remains the sole owner of authentication state.
+const PROMPT: &str = ".rusty-outlook-interaction-required";
+const PROMPT_PAUSE: Duration = Duration::from_secs(15 * 60);
+
 impl Profile {
+    pub fn check_launch(&self, headless: bool) -> Result<()> {
+        self.ensure_idle()?;
+        if headless && self.recent_prompt()? {
+            return Err(Error::InteractionRequired);
+        }
+        Ok(())
+    }
+
+    fn recent_prompt(&self) -> Result<bool> {
+        let marker = self.path.join(PROMPT);
+        let metadata = match marker.symlink_metadata() {
+            Ok(meta) if meta.is_file() => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            _ => return Err(Error::Profile),
+        };
+        let age = SystemTime::now()
+            .duration_since(metadata.modified().map_err(|_| Error::Profile)?)
+            .unwrap_or_default();
+        Ok(age < PROMPT_PAUSE)
+    }
+
+    pub fn record_prompt(&self) -> Result<()> {
+        self.check_ownership()?;
+        // Replace atomically without following an existing link or writing
+        // through another file's descriptor.
+        tempfile::NamedTempFile::new_in(&self.path)
+            .and_then(|file| file.persist(self.path.join(PROMPT)).map_err(Into::into))
+            .map(drop)
+            .map_err(|_| Error::Profile)
+    }
+
+    pub fn clear_prompt(&self) -> Result<()> {
+        self.check_ownership()?;
+        match fs::remove_file(self.path.join(PROMPT)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(Error::Profile),
+        }
+    }
+
     pub fn open() -> Result<Self> {
         let base = env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
@@ -57,7 +102,7 @@ impl Profile {
         })
     }
 
-    pub fn ensure_idle(&self) -> Result<()> {
+    fn check_ownership(&self) -> Result<()> {
         // A moved profile under a different parent would no longer be
         // protected by our directory lock, even if its own inode matched.
         let root = self.path.parent().ok_or(Error::Profile)?;
@@ -76,6 +121,11 @@ impl Profile {
         {
             return Err(Error::Profile);
         }
+        Ok(())
+    }
+
+    pub fn ensure_idle(&self) -> Result<()> {
+        self.check_ownership()?;
         // Chromium uses a symlink here. exists() would follow its non-file target.
         match self.path.join("SingletonLock").symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -124,6 +174,32 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
+    fn login_pause_survives_restart_expires_and_contains_no_session_material() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("outlook");
+        let first = Profile::at(&root).unwrap();
+        first.check_launch(true).unwrap();
+        first.record_prompt().unwrap();
+        drop(first);
+        let next = Profile::at(&root).unwrap();
+        assert_eq!(next.check_launch(true), Err(Error::InteractionRequired));
+        next.check_launch(false).unwrap();
+        let marker = next.path.join(PROMPT);
+        assert_eq!(fs::metadata(&marker).unwrap().len(), 0);
+        File::options()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_modified(SystemTime::now() - PROMPT_PAUSE)
+            .unwrap();
+        next.check_launch(true).unwrap();
+        next.record_prompt().unwrap();
+        next.clear_prompt().unwrap();
+        next.check_launch(true).unwrap();
+        assert!(!marker.exists());
+    }
+
+    #[test]
     fn exclusive_profile_survives_shutdown_and_only_sign_out_removes_it() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("rusty-outlook");
@@ -157,6 +233,8 @@ mod tests {
         fs::rename(&root, &old).unwrap();
         private_dir(&root).unwrap();
         fs::rename(old.join("chromium"), &profile.path).unwrap();
+        assert!(profile.record_prompt().is_err());
+        assert!(profile.clear_prompt().is_err());
         assert!(profile.remove().is_err());
         assert!(root.join("chromium").join(MARKER).is_file());
     }
