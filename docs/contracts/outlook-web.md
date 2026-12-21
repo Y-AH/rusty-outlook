@@ -7,21 +7,19 @@ The observed operations below do not establish live authorization.
 
 ## Current read adapter
 
-Normal launches use the guarded Mail bootstrap directly for silent resume.
-Interactive sign-in retains the original inert probe and guarded handoff.
-After [ADR 0011](../adr/0011-desktop-mail.md), independent reads run on
-startup and navigation. On 2026-12-20 the application verified the separate
-All Inbox request and thread delivery. Earlier experiments below describe
-their respective revisions. The December hierarchy replies contain entries
-with absent unread counts. Preserve the named count for those entries.
-
+Under [ADR 0016](../adr/0016-native-rust-http-and-token-vault.md), runtime
+service requests run directly from Rust on Tokio (`crates/web/src/http.rs`)
+using tokens and cookies persisted in the keyring-encrypted vault
+(`crates/web/src/vault.rs`) and renewed by `crates/web/src/auth.rs`.
+Chromium (`crates/web/src/browser.rs`) is spawned only for interactive
+Microsoft sign-in/MFA and exits immediately after capturing the PKCE callback
+and Entra cookies. Earlier browser-transport notes below remain dated
+historical evidence.
 
 The [request builder](../../crates/web/src/wire.rs) admits five reads.
-The [bootstrap validator](../../crates/web/src/wire/bootstrap.rs) admits
-only the browser's own `StartupData` read under [ADR 0006](../adr/0006-browser-inbox-previews.md).
 The origin must be HTTPS on `outlook.office.com` or `outlook.cloud.microsoft`.
 Paths, actions, shapes and POST settings are fixed. Folder and conversation
-identifiers travel as data. The browser does not follow service redirects.
+identifiers travel as data. The HTTP client never follows service redirects.
 
 | Read | Evidence and local behavior |
 |---|---|

@@ -115,8 +115,7 @@ and wait for its owned browser to exit before another attempt.
 ### Browser check without an account
 
 ```bash
-cargo test --locked -p outlook-web private_chrome_pipe_and_restart -- --ignored
-cargo test --locked -p outlook-web browser_owns_the_request -- --ignored
+cargo test --locked -p outlook-web -- --ignored
 ```
 
 These checks use disposable profiles and an installed headless browser.

@@ -58,34 +58,29 @@ Commit `Cargo.lock` with intentional dependency changes. Use the
 [CI definition](../../.github/workflows/ci.yaml) runs formatting, Clippy,
 tests and the demo on pull requests or manual dispatch. It has no release job.
 
-## Managed browser
+## Native Rust HTTP transport and sign-in browser
 
-On Linux the live feature selects the first installed executable from
-`/usr/bin/google-chrome`, `/usr/bin/chromium` and `/usr/bin/chromium-browser`.
-It uses a headless or interactive sandboxed child and private pipe. GPU acceleration is off
-for that browser after a renderer failure on the development machine.
-No external debug endpoint, existing browser profile or authentication input
-can be supplied. Managed browser or account policies may prevent this flow.
+Under [ADR 0016](../adr/0016-native-rust-http-and-token-vault.md), all runtime
+Outlook API calls and OAuth2 token refreshes run directly in Rust on Tokio
+(`reqwest` + `rustls` with system and webpki roots, HTTP/2, system proxy,
+no automatic redirects).
 
-The browser owns sign-in state under `$XDG_DATA_HOME/rusty-outlook/chromium`
-or `$HOME/.local/share/rusty-outlook/chromium` when the data home is unset
-or relative. Keep the data home outside the checkout. The parent and profile
-directories are private. The parent is locked while in use. Unmarked existing
-profiles, symlinks, broad permissions and surviving Chromium singleton locks
-are rejected. Revalidate the lock directory and the profile against both
-open handles and private permissions before launch or removal. A lost target
-or interrupted pipe is terminal. Leave surviving locks in place.
-Closing retains the browser's own state. Local sign-out removes
-the marked profile after shutdown. No real mail is intentionally cached.
+Credentials and scoped session cookies are stored in
+`$XDG_DATA_HOME/rusty-outlook/session.vault` (or
+`$HOME/.local/share/rusty-outlook/session.vault`), encrypted with
+ChaCha20-Poly1305 using a 32-byte key held in the Linux Secret Service keyring
+(`oo7`). Real mail remains memory-only and out of SQLite.
 
-The isolated service uses a 20-second fetch timeout. The browser startup
-response wait is bounded at 30 seconds. Interactive navigation can wait
-up to 15 minutes. GPUI requests a refresh every 90 seconds when idle. The worker checks browser liveness every three
-seconds and rechecks the account after two minutes. A failed identity or liveness check clears
-the view. A failed guarded recheck closes the session because navigation
-invalidates the previous browser context. Independent manual reads can retry
-twice on transient failure and show stale data. A browser command timeout
-closes the pipe because the operation could still be outstanding. An
-unavailable optional read stays disabled until a new session.
-Throttling does not trigger automatic retry. See the
+Chromium (`/usr/bin/google-chrome`, `/usr/bin/chromium` or
+`/usr/bin/chromium-browser`) is launched **only** for interactive Microsoft
+sign-in/MFA inside an ephemeral private directory, captures the PKCE callback
+URL and Entra cookies over a private CDP pipe, and exits immediately while
+deleting the temporary profile. Local sign-out (`--sign-out`) deletes the
+vault file, removes the keyring key and removes any legacy managed profile.
+
+The native transport uses a 20-second request timeout (30 seconds for
+`StartupData` and attachment downloads) with cooperative cancellation.
+Reads retry once after a forced `grant_type=refresh_token` or silent
+`authorize?prompt=none` renewal on HTTP 401; writes never auto-retry.
+GPUI requests a refresh every 90 seconds when idle. See the
 [runbook](runbook.md#check-normal-startup) before connecting.

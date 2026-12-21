@@ -16,11 +16,14 @@ To install the current build for your user, run `./scripts/install-desktop.sh`.
 Open **Rusty Outlook** from the application menu or run `rusty-outlook`.
 Repeat the install after rebuilding to update the menu copy.
 
-The app tries your dedicated Outlook profile in the background. If prompted,
-choose **Sign in** and complete Microsoft's prompts in the separate browser.
-Keep that process running while using mail. Close the native window to quit
-and retain browser-managed sign-in state. **Sign out locally** removes only
-the dedicated profile. It does not revoke other Microsoft sessions.
+The app loads encrypted credentials from `$XDG_DATA_HOME/rusty-outlook/session.vault`
+(keyed by the Linux Secret Service keyring) and sends all Outlook requests
+directly from Rust over Tokio/HTTPS ([ADR 0016](docs/adr/0016-native-rust-http-and-token-vault.md)).
+If sign-in is required, choose **Sign in** and complete Microsoft's prompts in
+the temporary browser window, which closes immediately after capturing the
+OAuth2 PKCE callback and Entra session cookies. **Sign out locally** deletes
+the encrypted vault, removes the keyring key and cleans up any legacy profile.
+It does not revoke other Microsoft sessions.
 
 Select folders and conversations to read mail. Scroll to load older messages.
 Use **Ctrl+F** to search loaded mail in the active folder. Drag pane dividers

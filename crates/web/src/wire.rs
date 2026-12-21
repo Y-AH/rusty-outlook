@@ -18,7 +18,6 @@ pub(super) enum Read<'a> {
     Items(&'a [ItemId]),
 }
 
-mod bootstrap;
 pub(crate) mod compose;
 
 impl Read<'_> {

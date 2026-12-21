@@ -23,19 +23,8 @@ use outlook_core::{
 };
 use std::collections::HashMap;
 
-/// The failed check only. Never include browser-provided values.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum StartupCheck {
-    MethodOrBody,
-    Endpoint,
-    Action,
-    Count,
-    FolderSettings,
-    MessageSettings,
-}
-
-/// Only fixed diagnostics cross the service boundary. Browser errors can
-/// contain URLs, headers, authentication responses or entire messages.
+/// Only fixed diagnostics cross the service boundary. Network or browser
+/// errors can contain URLs, headers, authentication responses or messages.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     InteractionRequired,
@@ -53,7 +42,6 @@ pub enum Error {
     LoginDestination,
     OutlookDestination,
     ExtraPage,
-    StartupRequest(StartupCheck),
     StartupResponse,
     StartupUnauthorized,
     StartupExpired,

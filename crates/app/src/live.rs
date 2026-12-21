@@ -11,7 +11,7 @@ use outlook_core::{
     Change, ConversationId, FolderId, FolderUpdate, Item, ItemId, Mailbox, Page, PageOutcome,
     Position,
 };
-use outlook_web::{Access, Capabilities, Error, Session, StartupCheck, State};
+use outlook_web::{Access, Capabilities, Error, Session, State};
 use std::{
     collections::HashMap,
     sync::{
@@ -994,16 +994,6 @@ pub fn description(state: State) -> &'static str {
             Error::LoginDestination => "Sign-in stopped at an unsupported login destination.",
             Error::OutlookDestination => "Sign-in returned to an unsupported Outlook page.",
             Error::ExtraPage => "Sign-in opened a second browser page. The managed session closed.",
-            Error::StartupRequest(check) => match check {
-                StartupCheck::MethodOrBody => "Startup blocked. Unexpected request method or body.",
-                StartupCheck::Endpoint => "Startup blocked. Unexpected service URL or parameters.",
-                StartupCheck::Action => "Startup blocked. Unexpected mailbox action.",
-                StartupCheck::Count => "Startup blocked. Unsupported number of messages.",
-                StartupCheck::FolderSettings => "Startup blocked. Unsupported folder settings.",
-                StartupCheck::MessageSettings => {
-                    "Startup blocked. Unsupported Inbox view settings."
-                }
-            },
             Error::StartupUnauthorized => "Outlook declined access to this mailbox.",
             Error::StartupExpired => "The Outlook session expired. Sign in again.",
             Error::StartupRedirect => "Outlook redirected the mailbox startup request.",

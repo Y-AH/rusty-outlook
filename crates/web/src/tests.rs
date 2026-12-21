@@ -453,65 +453,6 @@ fn missing_bodies_are_requested_in_bounded_batches() {
     assert_eq!(thread.items().len(), 101);
 }
 
-pub(super) fn boot_request() -> Value {
-    json!({
-        "url":"https://outlook.office.com/owa/startupdata.ashx?app=Mail&n=7",
-        "method":"POST", "headers":{
-            "action":"StartupData", "X-Message-Count":"25",
-            "folderparams":json!({"TimeZoneStr":"UTC","FolderPaneBitFlags":2}).to_string(),
-            "messageparams":json!({
-                "TimeZoneStr":"UTC","InboxReadingPanePosition":1,
-                "BootWithConversationView":true,"IsFocusedInboxOn":true,
-                "IsSenderScreeningSettingEnabled":false,"SortResults":[
-                    {"Order":"Descending","Path":{"__type":"PropertyUri:#Exchange","FieldURI":"conversation:LastDeliveryOrRenewTime"}},
-                    {"Order":"Descending","Path":{"__type":"PropertyUri:#Exchange","FieldURI":"conversation:LastDeliveryTime"}}
-                ]
-            }).to_string()
-        }
-    })
-}
-
-#[test]
-fn only_the_bounded_browser_startup_read_is_admitted() {
-    let request = boot_request();
-    Read::Startup.validate_bootstrap(&request).unwrap();
-    for url in [
-        "https://outlook.office.com/owa/startupdata.ashx?app=Mail&action=UpdateItem",
-        "https://outlook.office.com/owa/startupdata.ashx?app=Mail&n=1&n=2",
-        "https://outlook.office.com/owa/startupdata.ashx?app=Mail&app=Mail",
-        "https://outlook.office.com/owa/startupdata.ashx?app=Mail&n=foo",
-        "https://outlook.office.com/owa/service.svc?action=UpdateItem",
-        "https://other.invalid/owa/startupdata.ashx?app=Mail",
-    ] {
-        let mut other = request.clone();
-        other["url"] = json!(url);
-        assert!(Read::Startup.validate_bootstrap(&other).is_err());
-    }
-    for (field, value) in [
-        ("method", json!("GET")),
-        ("hasPostData", json!(true)),
-        ("postData", json!("{}")),
-        ("postDataEntries", json!([{}])),
-    ] {
-        let mut other = request.clone();
-        other[field] = value;
-        assert!(Read::Startup.validate_bootstrap(&other).is_err());
-    }
-    for (header, value) in [
-        ("Action", "StartupData"),
-        ("action", "UpdateItem"),
-        ("X-Message-Count", "200"),
-        ("X-OWA-UrlPostData", "extra"),
-        ("X-HTTP-Method-Override", "DELETE"),
-        ("messageparams", r#"{"MarkAsRead":true}"#),
-        ("folderparams", "{}"),
-    ] {
-        let mut other = request.clone();
-        other["headers"][header] = json!(value);
-        assert!(Read::Startup.validate_bootstrap(&other).is_err());
-    }
-}
-
 pub(super) fn bundled() -> Value {
     let mut data = startup();
     data["findConversation"] = page();
@@ -543,43 +484,6 @@ fn startup_page_is_bound_to_one_identity_and_folder_without_more_requests() {
         service.checked_startup(),
         Err(Error::StartupResponse)
     ));
-}
-
-#[test]
-fn first_start_does_not_require_cached_view_preferences() {
-    for prefs in [
-        vec![],
-        vec!["folderparams"],
-        vec!["messageparams"],
-        vec!["folderparams", "messageparams"],
-    ] {
-        let mut request = boot_request();
-        let headers = request["headers"].as_object_mut().unwrap();
-        for key in prefs {
-            headers.remove(key);
-        }
-        headers.remove("X-Message-Count");
-        Read::Startup.validate_bootstrap(&request).unwrap();
-        for n in [10, 17, 25] {
-            request["headers"]["X-Message-Count"] = json!(n.to_string());
-            Read::Startup.validate_bootstrap(&request).unwrap();
-        }
-        for n in ["9", "0", "-1", "26", "17,20"] {
-            request["headers"]["X-Message-Count"] = json!(n);
-            assert_eq!(
-                Read::Startup.validate_bootstrap(&request),
-                Err(StartupCheck::Count)
-            );
-        }
-    }
-    for (key, check) in [
-        ("messageparams", StartupCheck::MessageSettings),
-        ("folderparams", StartupCheck::FolderSettings),
-    ] {
-        let mut request = boot_request();
-        request["headers"][key] = json!("invalid");
-        assert_eq!(Read::Startup.validate_bootstrap(&request), Err(check));
-    }
 }
 
 #[test]
