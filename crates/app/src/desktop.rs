@@ -327,7 +327,11 @@ impl Reader {
                             if id == reader.model.serial {reader.finish_draft(*result,cx);}
                             return;
                         }
-                        let sending=matches!(reader.model.pending.as_ref(),Some(Action::Draft(cmd)) if matches!(cmd.as_ref(),outlook_web::DraftCommand::Send(_)));
+                        let sending = matches!(
+                            reader.model.pending.as_ref(),
+                            Some(Action::Draft(cmd))
+                                if matches!(cmd.as_ref(), outlook_web::DraftCommand::Send(..))
+                        );
                         let first = reader.model.mail.is_none();
                         let writing = reader.writing();
                         let selected = reader.selected_id();

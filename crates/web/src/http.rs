@@ -203,7 +203,8 @@ impl<K: KeyStore> HttpTransport<K> {
     fn validated_url(&self, path: &str, download: bool) -> Result<Url> {
         let allowed_path = path.starts_with("/owa/startupdata.ashx?app=Mail")
             || path.starts_with("/owa/service.svc?action=")
-            || path.starts_with("/owa/service.svc/s/GetFileAttachment?");
+            || path.starts_with("/owa/service.svc/s/GetFileAttachment?")
+            || path.starts_with("/compliancepolicy/api/v1.0/user/label?");
         if !allowed_path {
             return Err(Error::Protocol);
         }
@@ -247,6 +248,7 @@ impl<K: KeyStore> HttpTransport<K> {
         let action = request["action"].as_str().ok_or(Error::Protocol)?;
         let path = request["path"].as_str().ok_or(Error::Protocol)?;
         let download = action == "GetFileAttachment";
+        let is_get = download || action == "GetUserLabels";
         let url = self.validated_url(path, download)?;
         let compose = request["compose"].as_bool().unwrap_or(false);
         let timeout = if download || action == "CreateAttachment" {
@@ -274,8 +276,8 @@ impl<K: KeyStore> HttpTransport<K> {
         let mut attempt = 0;
         loop {
             let headers = self.build_headers(&url, action, &request, download)?;
-            let method = if download { Method::GET } else { Method::POST };
-            let body_bytes = if download || request.get("body").is_none_or(Value::is_null) {
+            let method = if is_get { Method::GET } else { Method::POST };
+            let body_bytes = if is_get || request.get("body").is_none_or(Value::is_null) {
                 None
             } else {
                 Some(serde_json::to_vec(&request["body"]).map_err(|_| Error::Protocol)?)
@@ -291,7 +293,7 @@ impl<K: KeyStore> HttpTransport<K> {
                     builder = builder
                         .header(CONTENT_TYPE, "application/json; charset=utf-8")
                         .body(bytes);
-                } else if !download {
+                } else if !is_get {
                     builder = builder.header(reqwest::header::CONTENT_LENGTH, "0");
                 }
                 builder
@@ -590,6 +592,20 @@ impl<K: KeyStore> Transport for HttpTransport<K> {
             )
         }
     }
+
+    fn label_policy(&mut self) -> Result<Option<Value>> {
+        let req = json!({
+            "action": "GetUserLabels",
+            "path": "/compliancepolicy/api/v1.0/user/label?$filter=applicableTo%20has%20%27Email%27"
+        });
+        match self.dispatch(req, status_error, true) {
+            Ok(data) => Ok(Some(data)),
+            Err(Error::Cancelled) => Err(Error::Cancelled),
+            // Missing or denied compliance policy keeps reading working while
+            // blocking native submission under ADR 0017.
+            Err(_) => Ok(None),
+        }
+    }
 }
 
 /// Build the `attachments.office.net` download URL observed in the 2026-12-21
@@ -796,6 +812,20 @@ mod tests {
                 "refresh_token_expires_in": 86400
             })
             .to_string();
+            let labels_json = json!({
+                "value": [{
+                    "Id": "11111111-1111-1111-1111-111111111111",
+                    "Name": "Internal",
+                    "DisplayName_Fallback": "Internal",
+                    "IsParentLabel": false,
+                    "ApplicableTo": "Email",
+                    "Setting_enabled": "true",
+                    "Setting_order": "1",
+                    "PolicySetting_mandatory": "true",
+                    "PolicySetting_default": "true"
+                }]
+            })
+            .to_string();
 
             let handle = tokio::spawn(async move {
                 let mut seen = Vec::new();
@@ -804,16 +834,18 @@ mod tests {
                 // 3: POST /token -> 200 rotated token
                 // 4: FindConversation retry -> 200
                 // 5: StartupData verify -> 200
-                // 6: GetConversationItems -> 200
-                // 7: GetItem -> 200 (protected item stripped)
-                // 8: StartupData verify -> 200
-                // 9: GetFileAttachment -> 200 binary
+                // 6: GET /compliancepolicy/api/v1.0/user/label -> 200
+                // 7: GetConversationItems -> 200
+                // 8: GetItem -> 200 (protected item stripped)
+                // 9: StartupData verify -> 200
+                // 10: GetFileAttachment -> 200 binary
                 let replies = vec![
                     format!("HTTP/1.1 200 OK\r\nContent-Type: application/x-javascript\r\nSet-Cookie: OWAAppIdType=1; Path=/; HttpOnly\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{startup_json}", startup_json.len()),
                     "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
                     format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{refresh_json}", refresh_json.len()),
                     format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page_json}", page_json.len()),
                     format!("HTTP/1.1 200 OK\r\nContent-Type: application/x-javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{startup_json}", startup_json.len()),
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{labels_json}", labels_json.len()),
                     format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{thread_json}", thread_json.len()),
                     format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{items_json}", items_json.len()),
                     format!("HTTP/1.1 200 OK\r\nContent-Type: application/x-javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{startup_json}", startup_json.len()),
@@ -867,6 +899,13 @@ mod tests {
         let (mut service, inbox) = crate::Service::connect(transport).unwrap();
         assert!(!inbox.previews_only);
         assert_eq!(inbox.mail.active_folder().unwrap().rows().len(), 2);
+        assert_eq!(
+            inbox
+                .label_policy
+                .as_ref()
+                .and_then(|p| p.default_label_id.as_deref()),
+            Some("11111111-1111-1111-1111-111111111111")
+        );
 
         let messages = service
             .thread(
@@ -891,7 +930,7 @@ mod tests {
         assert!(persisted.cookies.iter().any(|c| c.name == "OWAAppIdType"));
 
         let seen = service.transport.rt.block_on(server).unwrap();
-        assert_eq!(seen.len(), 9);
+        assert_eq!(seen.len(), 10);
         assert!(seen[0].contains("authorization: Bearer initial-access-token"));
         assert!(seen[0].contains("action: StartupData"));
         // After StartupData set OWAAppIdType=1, FindConversation sent it!
@@ -900,12 +939,13 @@ mod tests {
         assert!(seen[3].contains("authorization: Bearer refreshed-access-token"));
         assert!(seen[3].contains("x-req-source: Mail"));
         assert!(seen[3].contains("x-anchormailbox: smtp:alex@example.invalid"));
-        assert!(seen[8].starts_with(
+        assert!(seen[5].starts_with("GET /compliancepolicy/api/v1.0/user/label?"));
+        assert!(seen[9].starts_with(
             "GET /owa/service.svc/s/GetFileAttachment?id=A%2B%26B&isDownload=true HTTP/"
         ));
-        assert!(!seen[8].to_ascii_lowercase().contains("\r\ncookie:"));
+        assert!(!seen[9].to_ascii_lowercase().contains("\r\ncookie:"));
         assert!(
-            seen[8]
+            seen[9]
                 .to_ascii_lowercase()
                 .contains("sec-fetch-site: cross-site")
         );

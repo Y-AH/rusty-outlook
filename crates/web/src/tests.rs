@@ -298,6 +298,7 @@ fn refresh_combines_named_hierarchy_and_sparse_counts() {
     let mut service = Service {
         guarded_inbox: None,
         capabilities: Capabilities::default(),
+        label_policy: None,
         identity: wire::identity(&startup()).unwrap(),
         transport: fake,
     };
@@ -353,6 +354,7 @@ fn rejected_thread_state_retries_once_and_skips_cached_bodies() {
     let mut service = Service {
         guarded_inbox: None,
         capabilities: Capabilities::default(),
+        label_policy: None,
         identity: wire::identity(&startup()).unwrap(),
         transport: fake,
     };
@@ -405,6 +407,7 @@ fn shifted_condition_boundary_requires_replacement() {
     let mut service = Service {
         guarded_inbox: None,
         capabilities: Capabilities::default(),
+        label_policy: None,
         identity: wire::identity(&startup()).unwrap(),
         transport: fake,
     };
@@ -439,6 +442,7 @@ fn missing_bodies_are_requested_in_bounded_batches() {
     let mut service = Service {
         guarded_inbox: None,
         capabilities: Capabilities::default(),
+        label_policy: None,
         identity: wire::identity(&startup()).unwrap(),
         transport: Batches(Vec::new()),
     };
@@ -1128,6 +1132,7 @@ mod read_state {
                     lists: Access::Verified,
                     ..Default::default()
                 },
+                label_policy: None,
                 transport: WriteTest {
                     startup: bundled(),
                     item,

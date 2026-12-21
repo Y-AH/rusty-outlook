@@ -23,7 +23,9 @@ pub enum DraftCommand {
     Open(ConversationId, ItemId),
     Save(Draft, Option<Version>),
     Discard(Version),
-    Send(SavedDraft),
+    /// Submit a saved draft with the user's chosen sensitivity label GUID
+    /// (validated against the mailbox's loaded `LabelPolicy`).
+    Send(SavedDraft, Option<String>),
     CheckSent(Version),
 }
 
@@ -218,17 +220,35 @@ impl<T: Transport> Service<T> {
                     wire_mail::result(&data, "DeleteItem")?;
                     Ok(DraftResult::Discarded)
                 }
-                DraftCommand::Send(saved) => {
+                DraftCommand::Send(saved, label_id) => {
+                    let Some(policy) = &self.label_policy else {
+                        return Ok(DraftResult::LabelPolicyUnavailable);
+                    };
+                    let Ok(chosen) = policy.resolve(label_id.as_deref()) else {
+                        return Ok(DraftResult::LabelPolicyUnavailable);
+                    };
+                    let chosen = chosen.cloned();
+                    let tenant_id = policy.tenant_id.clone();
                     let v = &saved.version;
                     saved.draft.validate(true).map_err(|_| Error::Checkpoint)?;
                     let sent = startup.folder_for(FolderRole::Sent)?;
                     if self.current_draft(v, drafts)? != *saved {
                         return Err(Error::Checkpoint);
                     }
+                    let set_date = jiff::Timestamp::now()
+                        .strftime("%Y-%m-%dT%H:%M:%S.000Z")
+                        .to_string();
                     dispatched = true;
                     let response = self
                         .transport
-                        .compose(Operation::Send(&saved.draft, v, sent))
+                        .compose(Operation::Send(
+                            &saved.draft,
+                            v,
+                            sent,
+                            chosen
+                                .as_ref()
+                                .map(|label| (label, tenant_id.as_str(), set_date.as_str())),
+                        ))
                         .and_then(|data| {
                             wire_mail::result(&data, "UpdateItem")?;
                             Ok(())
@@ -297,16 +317,7 @@ fn same_content(a: &Draft, b: &Draft) -> bool {
 }
 
 impl Session {
-    /// The mailbox endpoint can accept mail without performing Outlook's
-    /// mandatory sensitivity-label checks. Do not infer permission from that.
-    pub const fn supports_label_policy() -> bool {
-        false
-    }
-
     pub fn compose(&mut self, mail: &Mailbox, command: &DraftCommand) -> Result<DraftResult> {
-        if matches!(command, DraftCommand::Send(_)) && !Self::supports_label_policy() {
-            return Ok(DraftResult::LabelPolicyUnavailable);
-        }
         self.service.compose(mail, command)
     }
 }
@@ -319,6 +330,26 @@ mod tests {
     struct Mail {
         replies: std::collections::VecDeque<Result<Value>>,
         writes: Vec<Value>,
+        policy: Option<Value>,
+    }
+
+    fn policy_json(mandatory: bool) -> Value {
+        json!({
+            "value": [
+                {
+                    "Id": "11111111-1111-1111-1111-111111111111",
+                    "Name": "Internal",
+                    "DisplayName_Fallback": "Internal",
+                    "IsParentLabel": false,
+                    "ApplicableTo": "Email, File",
+                    "Setting_enabled": "true",
+                    "Setting_order": "1",
+                    "PolicySetting_mandatory": if mandatory { "true" } else { "false" },
+                    "PolicySetting_default": "true",
+                    "PolicySetting_disablemandatoryinoutlook": "false"
+                }
+            ]
+        })
     }
 
     impl Transport for Mail {
@@ -345,6 +376,9 @@ mod tests {
                 self.writes.push(request["body"]["Body"].clone());
             }
             self.replies.pop_front().expect("unexpected dispatch")
+        }
+        fn label_policy(&mut self) -> Result<Option<Value>> {
+            Ok(self.policy.clone())
         }
     }
     fn item(folder: &str, key: &str) -> Value {
@@ -375,6 +409,7 @@ mod tests {
         for folder in ["sentitems", "drafts"] {
             let fake = Mail {
                 writes: vec![],
+                policy: Some(policy_json(true)),
                 replies: [
                     Ok(write("CreateItem")),
                     Ok(item("drafts", "one")),
@@ -397,7 +432,8 @@ mod tests {
             else {
                 panic!()
             };
-            let result = run(DraftCommand::Send(next.clone()));
+            let label = Some("11111111-1111-1111-1111-111111111111".into());
+            let result = run(DraftCommand::Send(next.clone(), label));
             assert_eq!(matches!(result, DraftResult::Sent), folder == "sentitems");
             assert_eq!(matches!(result, DraftResult::Uncertain), folder == "drafts");
             assert!(matches!(
@@ -412,12 +448,27 @@ mod tests {
             assert_eq!(w[2]["ItemChanges"][0]["ItemId"]["ChangeKey"], "two");
             assert_eq!(w[2]["MessageDisposition"], "SendAndSaveCopy");
             assert_eq!(w[2]["SendOnNotFoundError"], false);
+            let updates = w[2]["ItemChanges"][0]["Updates"].as_array().unwrap();
+            assert!(updates.iter().any(|u| {
+                u["Path"]["PropertyName"] == "X-MS-Exchange-Organization-ModifySensitivityLabel"
+            }));
+            assert!(
+                updates
+                    .iter()
+                    .any(|u| u["Path"]["PropertyName"] == "msip_labels")
+            );
+            assert!(
+                updates
+                    .iter()
+                    .any(|u| u["Path"]["PropertyName"] == "InformationProtectionLabelId")
+            );
         }
     }
     #[test]
     fn conflicting_draft_blocks_send_and_discard() {
         let fake = Mail {
             writes: vec![],
+            policy: Some(policy_json(true)),
             replies: [Ok(item("drafts", "new")), Ok(item("drafts", "new"))].into(),
         };
         let (mut service, inbox) = Service::connect(fake).unwrap();
@@ -428,7 +479,10 @@ mod tests {
         )
         .unwrap();
         for command in [
-            DraftCommand::Send(saved.clone()),
+            DraftCommand::Send(
+                saved.clone(),
+                Some("11111111-1111-1111-1111-111111111111".into()),
+            ),
             DraftCommand::Discard(saved.version),
         ] {
             assert!(matches!(
@@ -442,6 +496,7 @@ mod tests {
     fn failed_draft_readback_is_uncertain_and_never_recreates() {
         let fake = Mail {
             writes: vec![],
+            policy: Some(policy_json(true)),
             replies: [Ok(write("CreateItem")), Err(Error::Offline)].into(),
         };
         let (mut service, inbox) = Service::connect(fake).unwrap();
@@ -454,7 +509,45 @@ mod tests {
 
     #[test]
     fn live_submission_requires_label_policy_support() {
-        assert!(!Session::supports_label_policy());
+        let saved = wire_mail::draft(
+            &item("drafts", "old")["Body"]["ResponseMessages"]["Items"][0]["Items"][0],
+            &"drafts".parse().unwrap(),
+            "alex@example.invalid",
+        )
+        .unwrap();
+        // Absent policy -> blocked without dispatching.
+        let fake = Mail {
+            writes: vec![],
+            policy: None,
+            replies: [].into(),
+        };
+        let (mut service, inbox) = Service::connect(fake).unwrap();
+        assert!(inbox.label_policy.is_none());
+        assert!(matches!(
+            service.compose(
+                &inbox.mail,
+                &DraftCommand::Send(
+                    saved.clone(),
+                    Some("11111111-1111-1111-1111-111111111111".into())
+                )
+            ),
+            Ok(DraftResult::LabelPolicyUnavailable)
+        ));
+        assert!(service.transport.writes.is_empty());
+
+        // Mandatory policy with missing label -> blocked without dispatching.
+        let fake2 = Mail {
+            writes: vec![],
+            policy: Some(policy_json(true)),
+            replies: [].into(),
+        };
+        let (mut service2, inbox2) = Service::connect(fake2).unwrap();
+        assert!(inbox2.label_policy.is_some());
+        assert!(matches!(
+            service2.compose(&inbox2.mail, &DraftCommand::Send(saved, None)),
+            Ok(DraftResult::LabelPolicyUnavailable)
+        ));
+        assert!(service2.transport.writes.is_empty());
     }
 
     #[test]

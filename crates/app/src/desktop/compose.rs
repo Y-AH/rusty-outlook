@@ -27,6 +27,7 @@ pub(super) struct Composer {
     focus: usize,
     contacts: Vec<String>,
     files: Vec<PathBuf>,
+    label_id: Option<String>,
     picker_failed: bool,
     picking: bool,
     open: bool,
@@ -34,7 +35,7 @@ pub(super) struct Composer {
 }
 
 impl Composer {
-    fn new(draft: Draft, mail: &Mailbox) -> Self {
+    fn new(draft: Draft, mail: &Mailbox, default_label: Option<String>) -> Self {
         let mut contacts = Vec::new();
         for (_, thread) in mail.threads() {
             for item in thread.items() {
@@ -64,6 +65,7 @@ impl Composer {
             fields: [draft.to, draft.cc, draft.bcc, draft.subject, draft.body].map(Editor::new),
             contacts,
             files: Vec::new(),
+            label_id: default_label,
             picker_failed: false,
             picking: false,
             open: true,
@@ -141,7 +143,17 @@ impl Reader {
         if let Some(draft) = &mut self.composer {
             draft.open = true;
         } else {
-            self.composer = Some(Box::new(Composer::new(Draft::default(), self.mail())));
+            let default_label = self
+                .model
+                .mode
+                .label_policy
+                .as_ref()
+                .and_then(|p| p.default_label_id.clone());
+            self.composer = Some(Box::new(Composer::new(
+                Draft::default(),
+                self.mail(),
+                default_label,
+            )));
         }
         self.account_menu = false;
         self.search = None;
@@ -169,7 +181,13 @@ impl Reader {
             return;
         }
         if let Some(draft) = Draft::respond(kind, item, &row.subject, &self.model.address) {
-            self.composer = Some(Box::new(Composer::new(draft, self.mail())));
+            let default_label = self
+                .model
+                .mode
+                .label_policy
+                .as_ref()
+                .and_then(|p| p.default_label_id.clone());
+            self.composer = Some(Box::new(Composer::new(draft, self.mail(), default_label)));
             self.account_menu = false;
             self.review_link = None;
             self.move_menu = None;
@@ -319,6 +337,7 @@ impl Reader {
     pub(super) fn composition(&mut self, cx: &mut Context<Self>) -> Div {
         let colors = self.colors;
         let bar = self.draft_bar(cx);
+        let label_bar = self.label_bar(cx);
         let saved_files = self.saved_files(cx);
         let busy = self.writing();
         let frozen = self.frozen();
@@ -407,6 +426,7 @@ impl Reader {
                     }),
             )
             .child(bar)
+            .when_some(label_bar, |d, row| d.child(row))
             .child(saved_files)
             .when(self.compact && !frozen, |d| {
                 d.child(line().gap_4().children(Self::format_buttons(colors, cx)))
@@ -517,7 +537,7 @@ mod tests {
         .unwrap();
         assert!(fwd.to.is_empty());
         assert_eq!(fwd.subject, "Fw: Design review");
-        let mut local = Composer::new(fwd, &mail);
+        let mut local = Composer::new(fwd, &mail, None);
         assert!(local.contacts.is_empty());
         local.contacts.push("maya@example.invalid".into());
         local.fields[0].insert("alex@example.invalid; may", false);

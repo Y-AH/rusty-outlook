@@ -46,6 +46,7 @@ pub struct Mode {
     pub roles: Arc<HashMap<FolderId, outlook_web::FolderRole>>,
     // These references and bodies belong only to this startup page.
     pub messages: Arc<HashMap<ConversationId, InboxMessage>>,
+    pub label_policy: Option<Arc<outlook_web::LabelPolicy>>,
 }
 
 #[derive(Clone)]
@@ -487,7 +488,7 @@ pub fn invalidate_draft(
         mail.invalidate_thread(&saved.version.conversation);
     }
     match command {
-        C::Send(saved) => mail.invalidate_thread(&saved.version.conversation),
+        C::Send(saved, _) => mail.invalidate_thread(&saved.version.conversation),
         C::Save(_, Some(v)) | C::CheckSent(v) | C::Discard(v) => {
             mail.invalidate_thread(&v.conversation)
         }
@@ -584,6 +585,7 @@ fn run(
             startup_page: inbox.previews_only,
             roles: Arc::new(inbox.roles),
             access: session.capabilities(),
+            label_policy: inbox.label_policy.map(Arc::new),
             ..Default::default()
         };
         mode.replace_messages(inbox.single_items);

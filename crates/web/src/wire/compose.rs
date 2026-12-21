@@ -1,13 +1,18 @@
 //! Fixed compose operations. Only Send can request transport submission.
 use super::*;
-use crate::{SavedDraft, Version};
+use crate::{SavedDraft, SensitivityLabel, Version};
 use outlook_core::compose::{Draft, Response};
 
 pub(crate) enum Operation<'a> {
     Inspect(&'a ItemId),
     Create(&'a Draft, &'a FolderId, Option<&'a str>),
     Update(&'a Draft, &'a Version),
-    Send(&'a Draft, &'a Version, &'a FolderId),
+    Send(
+        &'a Draft,
+        &'a Version,
+        &'a FolderId,
+        Option<(&'a SensitivityLabel, &'a str, &'a str)>,
+    ),
     Discard(&'a Version),
     Upload(&'a Version, &'a str, &'a [u8]),
     Remove(&'a outlook_core::AttachmentId),
@@ -92,10 +97,10 @@ impl Operation<'_> {
                     "ItemShape":{"__type":"ItemResponseShape:#Exchange","BaseShape":"IdOnly"}}),
                 )
             }
-            Self::Update(draft, version) | Self::Send(draft, version, _) => {
+            Self::Update(draft, version) | Self::Send(draft, version, _, _) => {
                 let sending = matches!(self, Self::Send(..));
                 let values = fields(draft, sending)?;
-                let updates = values
+                let mut updates = values
                     .as_object()
                     .unwrap()
                     .iter()
@@ -105,6 +110,9 @@ impl Operation<'_> {
                         "Item":{"__type":"Message:#Exchange",(field):value}})
                     })
                     .collect::<Vec<_>>();
+                if let Self::Send(_, _, _, Some((label, tenant_id, set_date))) = self {
+                    updates.extend(label.update_fields(tenant_id, set_date));
+                }
                 let mut body = json!({"__type":"UpdateItemRequest:#Exchange",
                     "ConflictResolution":"NeverOverwrite","ComposeOperation":"newMail",
                     "MessageDisposition":"SaveOnly","SendOnNotFoundError":false,
@@ -112,7 +120,7 @@ impl Operation<'_> {
                     "ItemChanges":[{"__type":"ItemChange:#Exchange",
                         "ItemId":item_id(&version.item,&version.change_key),"Updates":updates}],
                     "ItemShape":{"__type":"ItemResponseShape:#Exchange","BaseShape":"IdOnly"}});
-                if let Self::Send(_, _, sent) = self {
+                if let Self::Send(_, _, sent, _) = self {
                     body["MessageDisposition"] = json!("SendAndSaveCopy");
                     body["SavedItemFolderId"] = target(sent);
                 }

@@ -27,8 +27,8 @@ impl Composer {
         }
     }
 
-    fn ready_to_send(&self) -> bool {
-        outlook_web::Session::supports_label_policy()
+    fn ready_to_send(&self, policy: Option<&outlook_web::LabelPolicy>) -> bool {
+        policy.is_some_and(|p| p.resolve(self.label_id.as_deref()).is_ok())
             && self.clean()
             && !self.state.blocked
             && !self.discard
@@ -151,10 +151,11 @@ impl Reader {
         if !self.cloud_drafts() || self.writing() {
             return;
         }
+        let policy = self.model.mode.label_policy.clone();
         let Some(d) = self.composer.as_mut() else {
             return;
         };
-        if !d.ready_to_send() {
+        if !d.ready_to_send(policy.as_deref()) {
             return;
         }
         if let Err(e) = d.content().validate(true) {
@@ -163,7 +164,8 @@ impl Reader {
             return;
         }
         let saved = d.state.saved.clone().unwrap();
-        self.request(Action::Draft(Arc::new(Command::Send(saved))), cx);
+        let label_id = d.label_id.clone();
+        self.request(Action::Draft(Arc::new(Command::Send(saved, label_id))), cx);
     }
 
     pub(super) fn discard_draft(&mut self, cx: &mut Context<Self>) {
@@ -199,7 +201,13 @@ impl Reader {
         let inherited = matches!(result, Result::ReviewAttachments(_));
         match result {
             Result::Opened(saved) => {
-                let mut d = Composer::new(saved.draft.clone(), self.mail());
+                let default_label = self
+                    .model
+                    .mode
+                    .label_policy
+                    .as_ref()
+                    .and_then(|p| p.default_label_id.clone());
+                let mut d = Composer::new(saved.draft.clone(), self.mail(), default_label);
                 d.state.saved = Some(saved);
                 self.composer = Some(Box::new(d));
                 refresh = false;
@@ -233,7 +241,7 @@ impl Reader {
                 }
             }
             _ => {
-                let sent = matches!(&*command, Command::Send(_) | Command::CheckSent(_));
+                let sent = matches!(&*command, Command::Send(..) | Command::CheckSent(_));
                 let msg = match result {
                     Result::Submitted => {
                         "Submitted · Waiting for a Sent Items copy. Do not resend."
@@ -277,10 +285,69 @@ impl Reader {
             || matches!(&self.model.pending,Some(Action::Draft(command)) if !matches!(&**command,Command::Save(..)))
     }
 
+    pub(super) fn label_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let policy = self.model.mode.label_policy.as_ref()?;
+        if policy.labels.is_empty() || !self.cloud_drafts() {
+            return None;
+        }
+        let d = self.composer.as_ref()?;
+        let frozen = self.frozen();
+        let chosen = d.label_id.as_deref();
+        let colors = self.colors;
+        let heading = if policy.mandatory {
+            "Sensitivity (required):"
+        } else {
+            "Sensitivity:"
+        };
+        let mut row = line()
+            .flex_wrap()
+            .gap_2()
+            .text_sm()
+            .child(div().text_color(rgb(colors.muted)).child(heading));
+        for (idx, label) in policy.labels.iter().enumerate() {
+            let selected = chosen.is_some_and(|id| id.eq_ignore_ascii_case(&label.id));
+            let text = if label.protected {
+                format!("{} (Outlook only)", label.display_name)
+            } else {
+                label.display_name.clone()
+            };
+            let id_owned = label.id.clone();
+            let chip = div()
+                .id(("sensitivity-label", idx))
+                .px_2()
+                .py_0p5()
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(if selected { colors.blue } else { colors.border }))
+                .text_color(rgb(if label.protected {
+                    colors.muted
+                } else if selected {
+                    colors.blue
+                } else {
+                    colors.ink
+                }))
+                .when(!label.protected && !frozen, |el| {
+                    el.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(comp) = this.composer.as_mut() {
+                                comp.label_id = Some(id_owned.clone());
+                                comp.state.status = None;
+                                cx.notify();
+                            }
+                        }))
+                })
+                .child(text);
+            row = row.child(chip);
+        }
+        Some(row)
+    }
+
     pub(super) fn draft_bar(&self, cx: &mut Context<Self>) -> Div {
         let d = self.composer.as_ref().unwrap();
         let active = self.cloud_drafts();
         let pending = self.writing();
+        let policy = self.model.mode.label_policy.as_deref();
+        let needs_label = policy.is_some_and(|p| p.resolve(d.label_id.as_deref()).is_err());
         let status = if !active {
             "Local draft · Cleared when this session ends"
         } else if let Some(Action::Transfer(t)) = &self.model.pending {
@@ -291,7 +358,7 @@ impl Reader {
             }
         } else if let Some(Action::Draft(c)) = &self.model.pending {
             match &**c {
-                Command::Send(_) => "Sending…",
+                Command::Send(..) => "Sending…",
                 Command::Discard(_) => "Discarding…",
                 Command::CheckSent(_) => "Checking Sent Items…",
                 _ => "Saving draft…",
@@ -302,14 +369,16 @@ impl Reader {
             "Outlook added files from the original message. Review and remove them before sending."
         } else if !d.files.is_empty() {
             "Waiting to upload"
-        } else if d.clean() && !outlook_web::Session::supports_label_policy() {
+        } else if d.clean() && policy.is_none() {
             "Saved to Drafts · Choose a sensitivity label and send in Outlook"
+        } else if d.clean() && needs_label {
+            "Saved to Drafts · Choose a sensitivity label to send"
         } else if d.clean() {
             "Saved to Drafts"
         } else {
             "Unsaved changes"
         };
-        let can_send = d.ready_to_send()
+        let can_send = d.ready_to_send(policy)
             && self
                 .model
                 .mode

@@ -5,6 +5,10 @@ date: 2026-12-20
 
 # Save and submit versioned drafts separately
 
+[ADR 0017](0017-sensitivity-labels-and-compliant-send.md) amends the
+submission block below once a verified sensitivity-label policy is loaded for
+unencrypted email labels.
+
 ## Context
 
 ADR 0013 kept the editor local until draft and delivery semantics could

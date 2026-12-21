@@ -11,6 +11,8 @@ pub use compose::{DraftCommand, DraftResult, SavedDraft, Version};
 mod browser;
 mod html;
 mod http;
+mod labels;
+pub use labels::{LabelPolicy, SensitivityLabel};
 mod navigation;
 mod pipe;
 mod profile;
@@ -95,6 +97,9 @@ pub struct Inbox {
     pub roles: HashMap<FolderId, FolderRole>,
     /// Unambiguous folder-local references on this startup page only.
     pub single_items: HashMap<ConversationId, ItemId>,
+    /// Sensitivity-label policy loaded from `/compliancepolicy/api/v1.0/user/label`.
+    /// When absent, native message submission remains blocked.
+    pub label_policy: Option<LabelPolicy>,
 }
 
 struct Startup {
@@ -129,6 +134,7 @@ impl Startup {
                 previews_only,
                 roles: self.roles,
                 single_items: self.single_items,
+                label_policy: None,
             },
         ))
     }
@@ -166,6 +172,10 @@ trait Transport {
     fn write_read_state(&mut self, _change: &SetRead, _folder: &FolderId) -> Result<Value> {
         Err(Error::ReadUnavailable)
     }
+
+    fn label_policy(&mut self) -> Result<Option<Value>> {
+        Ok(None)
+    }
 }
 
 struct Service<T> {
@@ -173,6 +183,7 @@ struct Service<T> {
     identity: Identity,
     guarded_inbox: Option<FolderId>,
     capabilities: Capabilities,
+    label_policy: Option<LabelPolicy>,
 }
 
 impl<T: Transport> Service<T> {
@@ -195,6 +206,7 @@ impl<T: Transport> Service<T> {
             identity,
             guarded_inbox: inbox.previews_only.then(|| folder.clone()),
             capabilities: Capabilities::default(),
+            label_policy: None,
         };
         if inbox.previews_only {
             // Identity, folder and rows were validated in one response.
@@ -209,6 +221,13 @@ impl<T: Transport> Service<T> {
                 _ => e,
             })?;
         inbox.mail.merge_page(&request, page.rows, page.next);
+        if let Some(tenant) = service.identity.account.as_str().split('/').next()
+            && let Ok(Some(raw)) = service.transport.label_policy()
+            && let Ok(policy) = LabelPolicy::parse(&raw, tenant)
+        {
+            inbox.label_policy = Some(policy.clone());
+            service.label_policy = Some(policy);
+        }
         Ok((service, inbox))
     }
 

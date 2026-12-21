@@ -45,8 +45,11 @@ Drafts to resume. **Attach file** uploads to the mailbox draft (up to
 on replies. Use **Save as…** for incoming files up to 25 MiB via
 `attachments.office.net`. Live download verification is pending.
 
-**Use Outlook to label and send the saved draft.** Native submission is
-blocked until Rusty Outlook can enforce the mailbox sensitivity-label policy.
+When a mailbox sensitivity-label policy loads at sign-in
+([ADR 0017](docs/adr/0017-sensitivity-labels-and-compliant-send.md)), choose an
+enabled unencrypted sensitivity label in the compose bar to unlock **Send**.
+RMS-encrypted labels and accounts without a verified policy remain blocked for
+native submission and should be sent in Outlook Web.
 Offline demos keep the working draft in memory.
 
 The app checks the primary mailbox identity before showing mail. Message text
