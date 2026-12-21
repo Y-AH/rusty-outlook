@@ -51,3 +51,29 @@ Run the narrowest relevant test while iterating. For folder counts use
 and `cargo run --locked -- --demo` before handing off a workspace change.
 Report checks that could not run and distinguish offline tests from live account
 verification.
+
+## Commits and pre-push checks
+
+- **Conventional Commits.** Every commit message must follow Conventional
+  Commits: `<type>(<optional-scope>): <imperative summary>` using standard types
+  (`feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `ci`, `build`, `perf`,
+  `style`) and workspace scopes when helpful (`app`, `core`, `web`, `store`,
+  `docs`, `ci`, `repo`). Keep the subject lowercase, concise (<= 72 chars), and
+  without a trailing period; add a body explaining *why* for non-trivial changes.
+- **Pre-push checklist.** Before pushing any commits to a remote:
+  1. **Privacy & hygiene.** Confirm no real account data, PII, credentials,
+     cookies, bearer tokens, tenant IDs, HAR files, or private paths exist in
+     the diff or commit metadata.
+  2. **Identity & signing.** Confirm `git log -1` shows the intended author
+     email and a valid signature for this repository.
+  3. **Docs & tracking.** Update affected docs, ADRs, contracts, or
+     [the tracker](docs/tracker.md) alongside behavior changes.
+  4. **Workspace verification.** Ensure all checks pass locally:
+     - `git diff --check`
+     - `cargo fmt --all --check`
+     - `cargo clippy --workspace --all-targets --locked -- -D warnings`
+     - `cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings`
+     - `cargo test --workspace --locked`
+     - `cargo run --locked --no-default-features --quiet -- --demo`
+  5. **Remote & branch check.** Confirm `git status`, `git remote -v`, and the
+     commits being pushed (`git log @{u}..HEAD`) match the intended target.

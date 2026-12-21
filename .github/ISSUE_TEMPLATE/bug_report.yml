@@ -1,0 +1,93 @@
+name: Bug report
+description: Report a crash, rendering defect, sync issue, or unexpected behavior.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy notice:** Never paste or attach HAR files, cookies, bearer tokens,
+        `session.vault` / `mailbox.cache` files, tenant IDs, or unredacted mailbox
+        screenshots. Reproduce with `cargo run -- --demo` whenever possible, or
+        redact all personal and organization details.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Mail reading & rendering
+        - Folders & conversation list
+        - Compose, send & sensitivity labels
+        - Attachments & downloads
+        - Calendar & RSVP
+        - Sign-in, token refresh & keyring
+        - Offline cache
+        - Windowing, Wayland / X11 & theming
+        - Build / packaging / installation
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly and concisely.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Exact steps to trigger the issue.
+      placeholder: |
+        1. Run `cargo run --locked -- --demo` (or live build)
+        2. Select ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: demo_repro
+    attributes:
+      label: Reproduction scope
+      options:
+        - label: Reproduces offline with `--demo`
+        - label: Only reproduces with a live Outlook / Microsoft 365 account
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: |
+        - OS & desktop (e.g. Fedora 43, GNOME Wayland):
+        - Commit SHA or build version:
+        - Rust toolchain (`rustc --version`):
+        - Browser used for sign-in (if applicable):
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs or screenshots
+      description: Paste any relevant terminal output or redacted screenshots.
+      render: text
+
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: Privacy confirmation
+      options:
+        - label: I confirmed this report contains no real credentials, HARs, tokens, or unredacted mailbox data.
+          required: true

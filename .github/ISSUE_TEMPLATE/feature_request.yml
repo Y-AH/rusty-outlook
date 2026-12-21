@@ -1,0 +1,50 @@
+name: Feature request
+description: Propose a new capability, workflow improvement, or UI/UX enhancement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check [`docs/ROADMAP.md`](https://github.com/Y-AH/rusty-outlook/blob/master/docs/ROADMAP.md)
+        and [`docs/tracker.md`](https://github.com/Y-AH/rusty-outlook/blob/master/docs/tracker.md)
+        first to see whether this is already planned.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Mail reading & rendering
+        - Folders, navigation & search
+        - Compose, send & directory search
+        - Attachments
+        - Calendar
+        - Offline cache & sync
+        - Settings, accessibility & theming
+        - Packaging & desktop integration
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow is missing or painful today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior or interface you would like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Safety, privacy, or UX considerations
+      description: Optional notes on remote-content safety (ADR 0003), explicit writes, offline behavior, or keyboard navigation.

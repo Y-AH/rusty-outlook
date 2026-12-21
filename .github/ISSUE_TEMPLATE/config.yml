@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: UI/UX Redesign Roadmap
+    url: https://github.com/Y-AH/rusty-outlook/blob/master/docs/ROADMAP.md
+    about: Check planned UI/UX redesign milestones before opening a feature request.
+  - name: Implementation Tracker
+    url: https://github.com/Y-AH/rusty-outlook/blob/master/docs/tracker.md
+    about: Check verified features, known gaps, and pending live checks.
