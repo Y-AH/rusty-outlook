@@ -12,6 +12,14 @@ pub struct FolderUpdate {
     pub unread: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FlagStatus {
+    #[default]
+    NotFlagged,
+    Flagged,
+    Complete,
+}
+
 /// A complete row in one folder's server order. A thread can have different
 /// summaries in two folders.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +31,8 @@ pub struct Conversation {
     pub preview: String,
     pub unread: UnreadCounts,
     pub has_attachments: bool,
+    pub flag: FlagStatus,
+    pub categories: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

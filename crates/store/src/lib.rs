@@ -326,6 +326,8 @@ fn load_folders(db: &Connection, scope: i64, mail: &mut Mailbox) -> Result<()> {
                         global: r.get(6)?,
                     },
                     has_attachments: r.get(7)?,
+                    flag: outlook_core::FlagStatus::NotFlagged,
+                    categories: Vec::new(),
                 })
             })?
             .collect::<Result<Vec<_>>>()?;

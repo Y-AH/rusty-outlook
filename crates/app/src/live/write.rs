@@ -1,12 +1,13 @@
 //! Only this step dispatches a mutation. The worker retries reconciliation
 //! reads independently of the result of this step.
 use super::*;
-use outlook_web::{MoveConversation, SetRead};
+use outlook_web::{MoveConversation, SetFlag, SetRead};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Mutation {
     SetRead(SetRead),
     Move(MoveConversation),
+    SetFlag(SetFlag),
 }
 
 impl Mutation {
@@ -14,6 +15,7 @@ impl Mutation {
         match self {
             Self::SetRead(change) => session.set_read(mail, change),
             Self::Move(change) => session.move_conversation(mail, change),
+            Self::SetFlag(change) => session.set_flag(mail, change),
         }
     }
 
@@ -37,6 +39,12 @@ impl Mutation {
                 mail.restore_view(&change.destination, Vec::new(), Default::default());
                 Action::Refresh(None)
             }
+            Self::SetFlag(change) => {
+                if mail.thread(&change.conversation).is_some() {
+                    mail.thread_mut(change.conversation.clone()).sync_state = None;
+                }
+                Action::Refresh(Some(change.conversation.clone()))
+            }
         }
     }
 
@@ -49,6 +57,11 @@ impl Mutation {
         match self {
             Self::SetRead(change) => Ok(if change.confirmed(mail) {
                 "Read status updated"
+            } else {
+                unknown
+            }),
+            Self::SetFlag(change) => Ok(if change.confirmed(mail) {
+                "Flag updated"
             } else {
                 unknown
             }),

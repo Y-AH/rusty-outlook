@@ -29,6 +29,8 @@ fn row(
         },
         preview: preview.into(),
         has_attachments: false,
+        flag: outlook_core::FlagStatus::NotFlagged,
+        categories: Vec::new(),
     }
 }
 

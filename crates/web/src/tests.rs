@@ -1344,3 +1344,45 @@ fn moves_are_confined_to_a_current_named_destination_and_source() {
         assert_eq!(service.transport.writes, 1);
     }
 }
+
+#[test]
+fn flags_and_categories_parse_and_dispatch_apply_conversation_action() {
+    let mut response = page();
+    response["Body"]["Conversations"][0]["FlagStatus"] = json!("Flagged");
+    response["Body"]["Conversations"][0]["Categories"] = json!(["Urgent", "  ", "Work"]);
+    response["Body"]["Conversations"][1]["FlagStatus"] = json!("Complete");
+    let parsed = wire::page(&response, &"In".parse().unwrap()).unwrap();
+    assert_eq!(parsed.rows[0].flag, outlook_core::FlagStatus::Flagged);
+    assert_eq!(parsed.rows[0].categories, vec!["Urgent", "Work"]);
+    assert_eq!(parsed.rows[1].flag, outlook_core::FlagStatus::Complete);
+
+    struct FlagTest {
+        writes: Vec<Value>,
+    }
+    impl Transport for FlagTest {
+        fn read(&mut self, read: Read<'_>) -> Result<Value> {
+            match read {
+                Read::Startup => Ok(startup()),
+                Read::Page(..) => Ok(page()),
+                _ => panic!("unexpected read"),
+            }
+        }
+        fn write_flag(&mut self, change: &SetFlag, folder: &FolderId) -> Result<Value> {
+            self.writes.push(change.request(folder));
+            Ok(single(
+                json!({"__type":"ApplyConversationActionResponseMessage:#Exchange"}),
+            ))
+        }
+    }
+    let (mut service, inbox) = Service::connect(FlagTest { writes: vec![] }).unwrap();
+    let change = SetFlag {
+        conversation: "Ab".parse().unwrap(),
+        status: outlook_core::FlagStatus::Flagged,
+    };
+    service.set_flag(&inbox.mail, &change).unwrap();
+    assert_eq!(service.transport.writes.len(), 1);
+    let act = &service.transport.writes[0]["body"]["Body"]["ConversationActions"][0];
+    assert_eq!(act["Action"], "Flag");
+    assert_eq!(act["Flag"]["FlagStatus"], "Flagged");
+    assert_eq!(act["ContextFolderId"]["BaseFolderId"]["Id"], "In");
+}

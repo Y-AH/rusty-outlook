@@ -979,6 +979,19 @@ impl Reader {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(single_line(&row.sender)),
                             )
+                            .when(row.flag != outlook_core::FlagStatus::NotFlagged, |d| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(rgb(self.colors.blue))
+                                        .child(match row.flag {
+                                            outlook_core::FlagStatus::Flagged => "Flagged",
+                                            outlook_core::FlagStatus::Complete => "Done",
+                                            outlook_core::FlagStatus::NotFlagged => "",
+                                        }),
+                                )
+                            })
                             .when(row.has_attachments, |d| {
                                 d.child(icon(clip, self.colors.muted).size_4().flex_shrink_0())
                             })
@@ -1005,12 +1018,27 @@ impl Reader {
                             .child(single_line(&row.subject)),
                     )
                     .child(
-                        div()
+                        line()
                             .flex_shrink_0()
-                            .truncate()
-                            .text_sm()
-                            .text_color(rgb(self.colors.muted))
-                            .child(single_line(&row.preview)),
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(rgb(self.colors.muted))
+                                    .child(single_line(&row.preview)),
+                            )
+                            .when(!row.categories.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(rgb(self.colors.muted))
+                                        .child(single_line(&row.categories.join(", "))),
+                                )
+                            }),
                     ),
             )
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {

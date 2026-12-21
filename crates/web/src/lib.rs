@@ -6,7 +6,7 @@ mod attachments;
 mod auth;
 pub use attachments::{Transfer, TransferResult, safe_name};
 mod compose;
-pub use actions::{FolderRole, MoveConversation, ReadScope, SetRead};
+pub use actions::{FolderRole, MoveConversation, ReadScope, SetFlag, SetRead};
 pub use compose::{DraftCommand, DraftResult, SavedDraft, Version};
 mod browser;
 mod html;
@@ -170,6 +170,10 @@ trait Transport {
     }
 
     fn write_read_state(&mut self, _change: &SetRead, _folder: &FolderId) -> Result<Value> {
+        Err(Error::ReadUnavailable)
+    }
+
+    fn write_flag(&mut self, _change: &SetFlag, _folder: &FolderId) -> Result<Value> {
         Err(Error::ReadUnavailable)
     }
 
@@ -501,6 +505,10 @@ impl Session {
 
     pub fn set_read(&mut self, mail: &Mailbox, change: &SetRead) -> Result<()> {
         self.service.set_read(mail, change)
+    }
+
+    pub fn set_flag(&mut self, mail: &Mailbox, change: &SetFlag) -> Result<()> {
+        self.service.set_flag(mail, change)
     }
 
     pub fn capabilities(&self) -> Capabilities {

@@ -568,6 +568,14 @@ impl<K: KeyStore> Transport for HttpTransport<K> {
         self.dispatch(change.request(folder), status_error, false)
     }
 
+    fn write_flag(
+        &mut self,
+        change: &crate::SetFlag,
+        folder: &outlook_core::FolderId,
+    ) -> Result<Value> {
+        self.dispatch(change.request(folder), status_error, false)
+    }
+
     fn startup(&mut self) -> Result<Startup> {
         let value = self.dispatch(Read::Startup.request(), startup_status_error, true)?;
         wire::startup(&value)

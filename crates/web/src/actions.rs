@@ -29,6 +29,24 @@ pub struct MoveConversation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetFlag {
+    pub conversation: ConversationId,
+    pub status: outlook_core::FlagStatus,
+}
+
+impl SetFlag {
+    pub fn confirmed(&self, mail: &Mailbox) -> bool {
+        mail.active_folder()
+            .and_then(|folder| {
+                folder
+                    .index_of(&self.conversation)
+                    .map(|i| folder.rows()[i].flag == self.status)
+            })
+            .unwrap_or(false)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadScope {
     Message(ConversationId, ItemId),
     Conversations(Vec<ConversationId>),
@@ -166,6 +184,27 @@ impl<T: Transport> Service<T> {
         let result = self
             .transport
             .write_read_state(change, folder)
+            .and_then(|reply| change.validate_result(&reply));
+        write_result(result)
+    }
+
+    pub(super) fn set_flag(&mut self, mail: &Mailbox, change: &SetFlag) -> Result<()> {
+        if mail.account() != &self.identity.account || mail.id() != &self.identity.mailbox {
+            return Err(Error::Identity);
+        }
+        let source = mail.active_folder().ok_or(Error::Identity)?;
+        if self.capabilities.lists != Access::Verified
+            || source.index_of(&change.conversation).is_none()
+        {
+            return Err(Error::Checkpoint);
+        }
+        let startup = self.checked_startup()?;
+        if !startup.folders.iter().any(|f| f.id == source.id) {
+            return Err(Error::Checkpoint);
+        }
+        let result = self
+            .transport
+            .write_flag(change, &source.id)
             .and_then(|reply| change.validate_result(&reply));
         write_result(result)
     }

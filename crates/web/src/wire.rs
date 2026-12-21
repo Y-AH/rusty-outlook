@@ -134,6 +134,38 @@ impl crate::MoveConversation {
     }
 }
 
+impl crate::SetFlag {
+    pub(crate) fn request(&self, source: &FolderId) -> Value {
+        let status = match self.status {
+            outlook_core::FlagStatus::NotFlagged => "NotFlagged",
+            outlook_core::FlagStatus::Flagged => "Flagged",
+            outlook_core::FlagStatus::Complete => "Complete",
+        };
+        service_request(
+            "ApplyConversationAction",
+            "V2018_01_08",
+            json!({
+                "__type":"ApplyConversationActionRequest:#Exchange",
+                "ConversationActions":[{
+                    "__type":"ConversationAction:#Exchange",
+                    "Action":"Flag",
+                    "ConversationId":{"__type":"ItemId:#Exchange","Id":self.conversation.as_str()},
+                    "ContextFolderId":{"__type":"TargetFolderId:#Exchange",
+                        "BaseFolderId":{"__type":"FolderId:#Exchange","Id":source.as_str()}},
+                    "Flag":{"__type":"FlagType:#Exchange","FlagStatus":status}
+                }]
+            }),
+        )
+    }
+
+    pub(crate) fn validate_result(&self, data: &Value) -> Result<()> {
+        if single(data)?["__type"] != "ApplyConversationActionResponseMessage:#Exchange" {
+            return Err(Error::Protocol);
+        }
+        Ok(())
+    }
+}
+
 fn item_shape() -> Value {
     json!({"__type":"ItemResponseShape:#Exchange","BaseShape":"IdOnly",
         "BodyType":"Text","UniqueBodyType":"Text","NormalizedBodyType":"Text",
@@ -413,6 +445,19 @@ fn row(v: &Value) -> Result<Conversation> {
             global: count(&v["GlobalUnreadCount"])?,
         },
         has_attachments: v["HasAttachments"].as_bool().unwrap_or(false),
+        flag: match v["FlagStatus"].as_str() {
+            Some("Flagged") => outlook_core::FlagStatus::Flagged,
+            Some("Complete") => outlook_core::FlagStatus::Complete,
+            _ => outlook_core::FlagStatus::NotFlagged,
+        },
+        categories: v["Categories"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c.as_str().map(str::trim).filter(|s| !s.is_empty()))
+            .take(20)
+            .map(String::from)
+            .collect(),
     })
 }
 

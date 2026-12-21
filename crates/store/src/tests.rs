@@ -26,6 +26,8 @@ fn fixture(account: &str, mailbox: &str, label: &str) -> Mailbox {
             in_folder: 0,
             global: 2,
         },
+        flag: outlook_core::FlagStatus::NotFlagged,
+        categories: Vec::new(),
     };
     mail.replace_page(vec![row], Some(Position::Offset(1)));
     let t = mail.thread_mut("Ab".parse().unwrap());

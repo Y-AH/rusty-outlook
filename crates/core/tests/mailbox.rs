@@ -33,6 +33,8 @@ fn row(id: &str, unread: u32) -> Conversation {
             global: 2,
         },
         has_attachments: false,
+        flag: outlook_core::FlagStatus::NotFlagged,
+        categories: Vec::new(),
     }
 }
 

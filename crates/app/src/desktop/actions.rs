@@ -1,7 +1,8 @@
 //! Native read-state commands. An opening gesture is the only trigger for
 //! optional auto-read. A refresh or a background selection restore isn't one.
 use super::*;
-use outlook_web::{FolderRole, MoveConversation, ReadScope, SetRead};
+use outlook_core::FlagStatus;
+use outlook_web::{FolderRole, MoveConversation, ReadScope, SetFlag, SetRead};
 
 pub(super) struct MoveMenu {
     pub(super) conversation: ConversationId,
@@ -143,12 +144,75 @@ impl Reader {
         }
     }
 
+    fn set_flag(&mut self, status: FlagStatus, cx: &mut Context<Self>) {
+        if self.model.pending.is_some() || !self.can_change_read_state() {
+            return;
+        }
+        if let Some(conversation) = self.selected_id() {
+            self.request(
+                Action::Write(Mutation::SetFlag(SetFlag {
+                    conversation,
+                    status,
+                })),
+                cx,
+            );
+        }
+    }
+
+    fn quick_move(&mut self, role: FolderRole, cx: &mut Context<Self>) {
+        if self.model.pending.is_some() || !self.can_change_read_state() {
+            return;
+        }
+        let Some(conversation) = self.selected_id() else {
+            return;
+        };
+        let Some(destination) = self
+            .model
+            .mode
+            .roles
+            .iter()
+            .find_map(|(id, r)| (*r == role && *id != self.folder().id).then(|| id.clone()))
+        else {
+            return;
+        };
+        self.move_menu = None;
+        self.request(
+            Action::Write(Mutation::Move(MoveConversation {
+                conversation,
+                destination,
+                role,
+            })),
+            cx,
+        );
+    }
+
     pub(super) fn toolbar(&self, cx: &mut Context<Self>) -> Div {
         let Some(index) = self.selected else {
             return div();
         };
         let row = &self.folder().rows()[index];
         let unread = row.unread.is_unread_in_folder();
+        let flag = row.flag;
+        let can_move = self
+            .model
+            .mode
+            .roles
+            .get(&self.folder().id)
+            .is_some_and(|r| !matches!(r, FolderRole::Other | FolderRole::Drafts));
+        let has_archive = can_move
+            && self
+                .model
+                .mode
+                .roles
+                .iter()
+                .any(|(id, r)| *r == FolderRole::Archive && *id != self.folder().id);
+        let has_deleted = can_move
+            && self
+                .model
+                .mode
+                .roles
+                .iter()
+                .any(|(id, r)| *r == FolderRole::Deleted && *id != self.folder().id);
         line()
             .px_5()
             .min_h_10()
@@ -168,6 +232,11 @@ impl Reader {
                     .child(format!("Conversation in {}", folder_name(self.folder()))),
             )
             .when(self.model.pending.is_none(), |d| {
+                let next_flag = if flag == FlagStatus::Flagged {
+                    FlagStatus::NotFlagged
+                } else {
+                    FlagStatus::Flagged
+                };
                 d.child(
                     div()
                         .id("read-conversation")
@@ -184,38 +253,85 @@ impl Reader {
                         })
                         .on_click(cx.listener(move |this, _, _, cx| this.mark_threads(unread, cx))),
                 )
-            })
-            .when(
-                self.model.pending.is_none()
-                    && self
-                        .model
-                        .mode
-                        .roles
-                        .get(&self.folder().id)
-                        .is_some_and(|r| !matches!(r, FolderRole::Other | FolderRole::Drafts)),
-                |d| {
+                .child(
+                    div()
+                        .id("flag-conversation")
+                        .cursor_pointer()
+                        .text_color(rgb(self.colors.blue))
+                        .px_2()
+                        .py_1()
+                        .child(if flag == FlagStatus::Flagged {
+                            "Unflag"
+                        } else {
+                            "Flag"
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_flag(next_flag, cx))),
+                )
+                .when(flag == FlagStatus::Flagged, |d| {
                     d.child(
                         div()
-                            .id("move")
+                            .id("complete-flag")
                             .cursor_pointer()
                             .text_color(rgb(self.colors.blue))
                             .px_2()
                             .py_1()
-                            .child("Move…")
+                            .child("Complete")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.move_menu = if this.move_menu.is_some() {
-                                    None
-                                } else {
-                                    this.selected_id().map(|conversation| MoveMenu {
-                                        conversation,
-                                        destination: None,
-                                    })
-                                };
-                                cx.notify();
+                                this.set_flag(FlagStatus::Complete, cx)
                             })),
                     )
-                },
-            )
+                })
+                .when(has_archive, |d| {
+                    d.child(
+                        div()
+                            .id("quick-archive")
+                            .cursor_pointer()
+                            .text_color(rgb(self.colors.blue))
+                            .px_2()
+                            .py_1()
+                            .child("Archive")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.quick_move(FolderRole::Archive, cx)
+                            })),
+                    )
+                })
+                .when(has_deleted, |d| {
+                    d.child(
+                        div()
+                            .id("quick-delete")
+                            .cursor_pointer()
+                            .text_color(rgb(self.colors.blue))
+                            .px_2()
+                            .py_1()
+                            .child("Delete")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.quick_move(FolderRole::Deleted, cx)
+                            })),
+                    )
+                })
+            })
+            .when(self.model.pending.is_none() && can_move, |d| {
+                d.child(
+                    div()
+                        .id("move")
+                        .cursor_pointer()
+                        .text_color(rgb(self.colors.blue))
+                        .px_2()
+                        .py_1()
+                        .child("Move…")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.move_menu = if this.move_menu.is_some() {
+                                None
+                            } else {
+                                this.selected_id().map(|conversation| MoveMenu {
+                                    conversation,
+                                    destination: None,
+                                })
+                            };
+                            cx.notify();
+                        })),
+                )
+            })
             .when(self.writing(), |d| d.child("Updating…"))
     }
 
