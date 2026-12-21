@@ -95,7 +95,7 @@ impl HttpTransport<SystemKeyring> {
         let rt = build_runtime()?;
         let http = build_client()?;
         let oauth = OAuthClient::default();
-        let vault = Vault::open()?;
+        let mut vault = Vault::open()?;
 
         let mut loaded = match vault.load() {
             Ok(state) => state,
@@ -324,11 +324,14 @@ impl<K: KeyStore> HttpTransport<K> {
             if !set_cookies.is_empty()
                 && let Some(host) = url.host_str()
             {
+                let mut changed = false;
                 for raw in &set_cookies {
-                    self.state.apply_set_cookie(host, raw, now);
+                    changed |= self.state.apply_set_cookie(host, raw, now);
                 }
                 self.state.prune_expired(now);
-                self.vault.save(&self.state)?;
+                if changed {
+                    self.vault.save(&self.state)?;
+                }
             }
 
             if code == 401 && retry_on_401 && attempt == 0 {
@@ -770,7 +773,7 @@ mod tests {
         });
 
         let dir = tempfile::tempdir().unwrap();
-        let vault = Vault::at(dir.path().join("rusty-outlook"), MemKeys::default());
+        let mut vault = Vault::at(dir.path().join("rusty-outlook"), MemKeys::default());
         let now = now_unix();
         let state = VaultState {
             origin: base.clone(),

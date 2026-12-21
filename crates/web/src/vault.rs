@@ -58,34 +58,58 @@ pub(crate) struct VaultState {
 }
 
 impl VaultState {
-    pub(crate) fn upsert_cookie(&mut self, mut cookie: StoredCookie, now: i64) {
+    /// Insert or replace a cookie. Returns `true` when the change is material
+    /// enough to persist (added, value changed, deleted, or expiry moved by >1h).
+    pub(crate) fn upsert_cookie(&mut self, mut cookie: StoredCookie, now: i64) -> bool {
         cookie.domain = cookie.domain.trim_start_matches('.').to_ascii_lowercase();
         if cookie.path.is_empty() || !cookie.path.starts_with('/') {
             cookie.path = "/".into();
         }
         let expired = cookie.expires_at.is_some_and(|exp| exp <= now);
+        let mut previous = None;
         self.cookies.retain(|existing| {
-            !(existing.name == cookie.name
+            let matches = existing.name == cookie.name
                 && existing.domain == cookie.domain
-                && existing.path == cookie.path)
+                && existing.path == cookie.path;
+            if matches {
+                previous = Some(existing.clone());
+            }
+            !matches
         });
-        if !expired && !cookie.name.is_empty() {
-            self.cookies.push(cookie);
+        if expired || cookie.name.is_empty() {
+            return previous.is_some();
         }
+        let changed = match previous {
+            None => true,
+            Some(old) => {
+                old.value != cookie.value
+                    || old.secure != cookie.secure
+                    || old.http_only != cookie.http_only
+                    || old.host_only != cookie.host_only
+                    || match (old.expires_at, cookie.expires_at) {
+                        (Some(a), Some(b)) => (b - a).abs() >= 3600,
+                        (None, None) => false,
+                        _ => true,
+                    }
+            }
+        };
+        self.cookies.push(cookie);
+        changed
     }
 
     /// Parse one `Set-Cookie` header value from `request_host` and update the jar.
-    pub(crate) fn apply_set_cookie(&mut self, request_host: &str, header: &str, now: i64) {
+    /// Returns `true` if the vault should be re-persisted.
+    pub(crate) fn apply_set_cookie(&mut self, request_host: &str, header: &str, now: i64) -> bool {
         let mut parts = header.split(';');
         let Some(pair) = parts.next() else {
-            return;
+            return false;
         };
         let Some((raw_name, raw_value)) = pair.split_once('=') else {
-            return;
+            return false;
         };
         let name = raw_name.trim();
         if name.is_empty() || name.bytes().any(|b| b <= 0x20 || b >= 0x7f) {
-            return;
+            return false;
         }
         let value = raw_value.trim();
         let req_host = request_host.to_ascii_lowercase();
@@ -112,7 +136,7 @@ impl VaultState {
                         host_only = false;
                     } else {
                         // Reject cookies scoped to an unrelated domain.
-                        return;
+                        return false;
                     }
                 } else if k.eq_ignore_ascii_case("path") && v.starts_with('/') {
                     path = v.to_owned();
@@ -150,7 +174,7 @@ impl VaultState {
                 host_only,
             },
             now,
-        );
+        )
     }
 
     pub(crate) fn cookie_header_for(&self, url: &Url, now: i64) -> Option<String> {
@@ -327,6 +351,9 @@ impl KeyStore for SystemKeyring {
 pub(crate) struct Vault<K> {
     root: PathBuf,
     keys: K,
+    // Cache the keyring master key for the lifetime of this Vault so periodic
+    // saves never hammer Secret Service over D-Bus on every HTTP response.
+    key: Option<Zeroizing<[u8; KEY_LEN]>>,
 }
 
 impl Vault<SystemKeyring> {
@@ -337,14 +364,18 @@ impl Vault<SystemKeyring> {
 
 impl<K: KeyStore> Vault<K> {
     pub(crate) fn at(root: PathBuf, keys: K) -> Self {
-        Self { root, keys }
+        Self {
+            root,
+            keys,
+            key: None,
+        }
     }
 
     fn file_path(&self) -> PathBuf {
         self.root.join(FILE_NAME)
     }
 
-    pub(crate) fn load(&self) -> Result<Option<VaultState>> {
+    pub(crate) fn load(&mut self) -> Result<Option<VaultState>> {
         let path = self.file_path();
         let meta = match path.symlink_metadata() {
             Ok(meta) => meta,
@@ -359,35 +390,44 @@ impl<K: KeyStore> Vault<K> {
         {
             return Err(Error::Profile);
         }
-        let Some(mut key_bytes) = self.keys.get()? else {
-            return Ok(None);
+        let key_bytes = match self.key.as_deref() {
+            Some(cached) => Zeroizing::new(*cached),
+            None => {
+                let Some(found) = self.keys.get()? else {
+                    return Ok(None);
+                };
+                Zeroizing::new(found)
+            }
         };
         let bytes = fs::read(&path).map_err(|_| Error::Profile)?;
-        let decrypted = decrypt(&key_bytes, &bytes);
-        key_bytes.zeroize();
-        let plaintext = decrypted?;
+        let plaintext = decrypt(&key_bytes, &bytes)?;
         let state: VaultState =
             serde_json::from_slice(plaintext.as_slice()).map_err(|_| Error::Protocol)?;
+        self.key = Some(key_bytes);
         Ok(Some(state))
     }
 
-    pub(crate) fn save(&self, state: &VaultState) -> Result<()> {
+    pub(crate) fn save(&mut self, state: &VaultState) -> Result<()> {
         private_dir(&self.root)?;
-        let mut key_bytes = match self.keys.get()? {
-            Some(existing) => existing,
-            None => {
-                let mut fresh = [0u8; KEY_LEN];
-                SystemRandom::new()
-                    .fill(&mut fresh)
-                    .map_err(|_| Error::Profile)?;
-                self.keys.set(&fresh)?;
-                fresh
-            }
+        let key_bytes = if let Some(cached) = self.key.as_deref() {
+            Zeroizing::new(*cached)
+        } else {
+            let loaded = match self.keys.get()? {
+                Some(existing) => Zeroizing::new(existing),
+                None => {
+                    let mut fresh = Zeroizing::new([0u8; KEY_LEN]);
+                    SystemRandom::new()
+                        .fill(fresh.as_mut())
+                        .map_err(|_| Error::Profile)?;
+                    self.keys.set(&fresh)?;
+                    fresh
+                }
+            };
+            self.key = Some(loaded.clone());
+            loaded
         };
         let plaintext = Zeroizing::new(serde_json::to_vec(state).map_err(|_| Error::Protocol)?);
-        let sealed = encrypt(&key_bytes, plaintext.as_slice());
-        key_bytes.zeroize();
-        let ciphertext = sealed?;
+        let ciphertext = encrypt(&key_bytes, plaintext.as_slice())?;
         let mut tmp = tempfile::NamedTempFile::new_in(&self.root).map_err(|_| Error::Profile)?;
         fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o600))
             .map_err(|_| Error::Profile)?;
@@ -397,7 +437,8 @@ impl<K: KeyStore> Vault<K> {
         Ok(())
     }
 
-    pub(crate) fn clear(&self) -> Result<()> {
+    pub(crate) fn clear(&mut self) -> Result<()> {
+        self.key = None;
         let path = self.file_path();
         match path.symlink_metadata() {
             Ok(meta) if meta.is_file() => {
@@ -501,13 +542,17 @@ mod tests {
     #[derive(Default)]
     struct MemoryKeyStore {
         key: RefCell<Option<[u8; KEY_LEN]>>,
+        gets: RefCell<usize>,
+        sets: RefCell<usize>,
     }
 
     impl KeyStore for MemoryKeyStore {
         fn get(&self) -> Result<Option<[u8; KEY_LEN]>> {
+            *self.gets.borrow_mut() += 1;
             Ok(*self.key.borrow())
         }
         fn set(&self, key: &[u8; KEY_LEN]) -> Result<()> {
+            *self.sets.borrow_mut() += 1;
             *self.key.borrow_mut() = Some(*key);
             Ok(())
         }
@@ -547,11 +592,17 @@ mod tests {
     fn vault_encrypts_atomically_and_rejects_tampering_or_wrong_key() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("rusty-outlook");
-        let vault = Vault::at(root.clone(), MemoryKeyStore::default());
+        let mut vault = Vault::at(root.clone(), MemoryKeyStore::default());
         assert!(vault.load().unwrap().is_none());
 
         let state = sample_state();
         vault.save(&state).unwrap();
+        let gets_after_first_save = *vault.keys.gets.borrow();
+        let sets_after_first_save = *vault.keys.sets.borrow();
+        // Subsequent saves reuse the cached key without querying the keyring again.
+        vault.save(&state).unwrap();
+        assert_eq!(*vault.keys.gets.borrow(), gets_after_first_save);
+        assert_eq!(*vault.keys.sets.borrow(), sets_after_first_save);
         let path = root.join(FILE_NAME);
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
         assert_eq!(fs::metadata(&root).unwrap().permissions().mode() & 0o077, 0);
@@ -579,9 +630,10 @@ mod tests {
         fs::write(&path, &bad_header).unwrap();
         assert_eq!(vault.load().err(), Some(Error::Expired));
 
-        // Restore valid ciphertext, swap key -> fails closed.
+        // Restore valid ciphertext, swap key on a fresh Vault -> fails closed.
         fs::write(&path, &raw).unwrap();
         vault.keys.set(&[7u8; KEY_LEN]).unwrap();
+        vault.key = None;
         assert_eq!(vault.load().err(), Some(Error::Expired));
 
         // Clear removes both file and key.
@@ -594,7 +646,7 @@ mod tests {
     fn vault_refuses_symlinks_and_world_readable_files() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("rusty-outlook");
-        let vault = Vault::at(root.clone(), MemoryKeyStore::default());
+        let mut vault = Vault::at(root.clone(), MemoryKeyStore::default());
         vault.save(&sample_state()).unwrap();
         let path = root.join(FILE_NAME);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
@@ -621,11 +673,17 @@ mod tests {
             now,
         );
         // OWA space-separated RFC 1123 style date + host-only
-        state.apply_set_cookie(
+        assert!(state.apply_set_cookie(
             "outlook.cloud.microsoft",
             "OWAAppIdType=1; expires=Wed, 20 Jan 2027 04:29:34 GMT; path=/; secure; httponly",
             now,
-        );
+        ));
+        // A minor expiry bump on the same value should not trigger a vault rewrite.
+        assert!(!state.apply_set_cookie(
+            "outlook.cloud.microsoft",
+            "OWAAppIdType=1; expires=Wed, 20 Jan 2027 04:29:39 GMT; path=/; secure; httponly",
+            now + 5,
+        ));
         // Cross-domain cookie must be rejected
         state.apply_set_cookie(
             "outlook.cloud.microsoft",
