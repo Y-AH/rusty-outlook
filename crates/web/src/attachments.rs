@@ -9,8 +9,9 @@ use std::{
 };
 use wire::compose::{Operation, result};
 
-const UPLOAD: u64 = 3 * 1024 * 1024;
-const DOWNLOAD: u64 = 8 * 1024 * 1024;
+const UPLOAD: u64 = 10 * 1024 * 1024;
+const DOWNLOAD: u64 = 25 * 1024 * 1024;
+const MAX_DOWNLOAD_B64: usize = 35_000_000;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Transfer {
@@ -182,7 +183,7 @@ impl<T: Transport> Service<T> {
             return Ok(TransferResult::Size);
         }
         let encoded = reply["Content"].as_str().ok_or(Error::Protocol)?;
-        if encoded.len() > 11_184_812 {
+        if encoded.len() > MAX_DOWNLOAD_B64 {
             return Ok(TransferResult::Size);
         }
         let bytes = BASE64_STANDARD

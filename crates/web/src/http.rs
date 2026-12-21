@@ -35,11 +35,13 @@ use crate::{
 const STARTUP_PREFER: &str = r#"exchange.behavior="IncludeThirdPartyOnlineMeetingProviders""#;
 const SERVICE_PREFER: &str =
     r#"IdType="ImmutableId", exchange.behavior="IncludeThirdPartyOnlineMeetingProviders""#;
+const ATTACHMENTS_ORIGIN: &str = "https://attachments.office.net";
 const DEFAULT_CLIENT_VERSION: &str = "20261211008.07";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_JSON_BYTES: usize = 12 * 1024 * 1024;
-const MAX_DOWNLOAD_BYTES: usize = 8 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES: usize = 25 * 1024 * 1024;
 const MAX_HTML_BODY_BYTES: usize = 256 * 1024;
 const MAX_HTML_TOTAL_BYTES: usize = 2 * 1024 * 1024;
 
@@ -198,7 +200,7 @@ impl<K: KeyStore> HttpTransport<K> {
         Ok(())
     }
 
-    fn validated_url(&self, path: &str) -> Result<Url> {
+    fn validated_url(&self, path: &str, download: bool) -> Result<Url> {
         let allowed_path = path.starts_with("/owa/startupdata.ashx?app=Mail")
             || path.starts_with("/owa/service.svc?action=")
             || path.starts_with("/owa/service.svc/s/GetFileAttachment?");
@@ -207,11 +209,23 @@ impl<K: KeyStore> HttpTransport<K> {
         }
         let base = Url::parse(&self.state.origin).map_err(|_| Error::OutlookDestination)?;
         #[cfg(test)]
-        let origin_ok = self.allow_loopback || outlook_origin(&base);
+        let loopback = self.allow_loopback;
         #[cfg(not(test))]
-        let origin_ok = outlook_origin(&base);
-        if !origin_ok {
+        let loopback = false;
+        if !loopback && !outlook_origin(&base) {
             return Err(Error::OutlookDestination);
+        }
+        if download && !loopback {
+            return attachment_download_url(
+                ATTACHMENTS_ORIGIN,
+                path,
+                &base,
+                self.state.address.as_deref(),
+                self.state
+                    .client_version
+                    .as_deref()
+                    .unwrap_or(DEFAULT_CLIENT_VERSION),
+            );
         }
         let full = Url::parse(&format!("{}{path}", self.state.origin))
             .map_err(|_| Error::OutlookDestination)?;
@@ -232,10 +246,12 @@ impl<K: KeyStore> HttpTransport<K> {
         }
         let action = request["action"].as_str().ok_or(Error::Protocol)?;
         let path = request["path"].as_str().ok_or(Error::Protocol)?;
-        let url = self.validated_url(path)?;
         let download = action == "GetFileAttachment";
+        let url = self.validated_url(path, download)?;
         let compose = request["compose"].as_bool().unwrap_or(false);
-        let timeout = if action == "StartupData" || download {
+        let timeout = if download || action == "CreateAttachment" {
+            TRANSFER_TIMEOUT
+        } else if action == "StartupData" {
             STARTUP_TIMEOUT
         } else {
             REQUEST_TIMEOUT
@@ -424,11 +440,13 @@ impl<K: KeyStore> HttpTransport<K> {
             &format!("Bearer {}", self.state.access_token),
         )?;
         insert(&mut headers, ORIGIN, &self.state.origin)?;
-        insert(
-            &mut headers,
-            REFERER,
-            &format!("{}/mail/", self.state.origin),
-        )?;
+        if !download {
+            insert(
+                &mut headers,
+                REFERER,
+                &format!("{}/mail/", self.state.origin),
+            )?;
+        }
         insert(
             &mut headers,
             USER_AGENT,
@@ -452,7 +470,11 @@ impl<K: KeyStore> HttpTransport<K> {
         insert(
             &mut headers,
             HeaderName::from_static("sec-fetch-site"),
-            "same-origin",
+            if download {
+                "cross-site"
+            } else {
+                "same-origin"
+            },
         )?;
         if !download {
             insert(&mut headers, HeaderName::from_static("action"), action)?;
@@ -483,28 +505,28 @@ impl<K: KeyStore> HttpTransport<K> {
                     .as_deref()
                     .unwrap_or(DEFAULT_CLIENT_VERSION),
             )?;
-        }
-        insert(
-            &mut headers,
-            HeaderName::from_static("x-owa-correlationid"),
-            &uuid::Uuid::new_v4().to_string(),
-        )?;
-        if let Some(session_id) = &self.state.owa_session_id {
             insert(
                 &mut headers,
-                HeaderName::from_static("x-owa-sessionid"),
-                session_id,
+                HeaderName::from_static("x-owa-correlationid"),
+                &uuid::Uuid::new_v4().to_string(),
             )?;
-        }
-        if let Some(anchor) = &self.state.anchor_mailbox {
-            insert(
-                &mut headers,
-                HeaderName::from_static("x-anchormailbox"),
-                anchor,
-            )?;
-        }
-        if let Some(cookie) = self.state.cookie_header_for(url, now_unix()) {
-            insert(&mut headers, COOKIE, &cookie)?;
+            if let Some(session_id) = &self.state.owa_session_id {
+                insert(
+                    &mut headers,
+                    HeaderName::from_static("x-owa-sessionid"),
+                    session_id,
+                )?;
+            }
+            if let Some(anchor) = &self.state.anchor_mailbox {
+                insert(
+                    &mut headers,
+                    HeaderName::from_static("x-anchormailbox"),
+                    anchor,
+                )?;
+            }
+            if let Some(cookie) = self.state.cookie_header_for(url, now_unix()) {
+                insert(&mut headers, COOKIE, &cookie)?;
+            }
         }
         if let Some(extra) = request.get("headers").and_then(Value::as_object) {
             for (k, v) in extra {
@@ -568,6 +590,43 @@ impl<K: KeyStore> Transport for HttpTransport<K> {
             )
         }
     }
+}
+
+/// Build the `attachments.office.net` download URL observed in the 2026-12-21
+/// capture (`/owa/<encoded-email>/service.svc/s/GetFileAttachment?id=...`).
+fn attachment_download_url(
+    attachments_origin: &str,
+    path: &str,
+    owa_origin: &Url,
+    address: Option<&str>,
+    client_version: &str,
+) -> Result<Url> {
+    let query = path
+        .strip_prefix("/owa/service.svc/s/GetFileAttachment?")
+        .ok_or(Error::Protocol)?;
+    let owa_host = owa_origin.host_str().ok_or(Error::OutlookDestination)?;
+    let base_path = if let Some(email) = address.filter(|s| s.contains('@') && !s.contains('/')) {
+        let encoded_email: String =
+            url::form_urlencoded::byte_serialize(email.as_bytes()).collect();
+        format!("{attachments_origin}/owa/{encoded_email}/service.svc/s/GetFileAttachment")
+    } else {
+        format!(
+            "{}/owa/service.svc/s/GetFileAttachment",
+            owa_origin.origin().ascii_serialization()
+        )
+    };
+    let mut url = Url::parse(&base_path).map_err(|_| Error::Protocol)?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+            pairs.append_pair(&k, &v);
+        }
+        pairs.append_pair("owa", owa_host);
+        pairs.append_pair("scriptVer", client_version);
+        pairs.append_pair("origin", "2");
+        pairs.append_pair("animation", "true");
+    }
+    Ok(url)
 }
 
 async fn with_cancel<F, T>(cancelled: &Arc<AtomicBool>, fut: F) -> Result<T>
@@ -844,6 +903,41 @@ mod tests {
         assert!(seen[8].starts_with(
             "GET /owa/service.svc/s/GetFileAttachment?id=A%2B%26B&isDownload=true HTTP/"
         ));
+        assert!(!seen[8].to_ascii_lowercase().contains("\r\ncookie:"));
+        assert!(
+            seen[8]
+                .to_ascii_lowercase()
+                .contains("sec-fetch-site: cross-site")
+        );
+    }
+
+    #[test]
+    fn attachment_downloads_route_to_attachments_office_net_with_encoded_mailbox() {
+        let owa = Url::parse("https://outlook.cloud.microsoft").unwrap();
+        let url = attachment_download_url(
+            ATTACHMENTS_ORIGIN,
+            "/owa/service.svc/s/GetFileAttachment?id=A%2B%26B&isDownload=true",
+            &owa,
+            Some("alex@example.invalid"),
+            "20261211008.07",
+        )
+        .unwrap();
+        assert_eq!(url.origin().ascii_serialization(), ATTACHMENTS_ORIGIN);
+        assert_eq!(
+            url.path(),
+            "/owa/alex%40example.invalid/service.svc/s/GetFileAttachment"
+        );
+        let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(pairs.get("id").map(String::as_str), Some("A+&B"));
+        assert_eq!(pairs.get("isDownload").map(String::as_str), Some("true"));
+        assert_eq!(
+            pairs.get("owa").map(String::as_str),
+            Some("outlook.cloud.microsoft")
+        );
+        assert_eq!(
+            pairs.get("scriptVer").map(String::as_str),
+            Some("20261211008.07")
+        );
     }
 
     #[test]

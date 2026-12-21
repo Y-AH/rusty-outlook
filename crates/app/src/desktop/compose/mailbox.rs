@@ -452,8 +452,8 @@ impl Reader {
             }
             TransferResult::Failed => "Couldn’t transfer this file. Check the file and try again.",
             TransferResult::Exists => "File exists. Choose a different name.",
-            TransferResult::Size if downloading => "Downloads are limited to 8 MB.",
-            TransferResult::Size => "Use files up to 3 MB each, at most 100 per draft.",
+            TransferResult::Size if downloading => "Downloads are limited to 25 MB.",
+            TransferResult::Size => "Use files up to 10 MB each, at most 100 per draft.",
             TransferResult::Cancelled => "Cancelled",
             TransferResult::Uncertain => {
                 "Attachment change uncertain. Reopen Drafts before sending."

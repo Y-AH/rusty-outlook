@@ -41,9 +41,9 @@ message. Enter full email addresses separated by commas or semicolons.
 When mailbox drafts are available, edits save after a pause. **Ctrl+S**
 saves immediately. Close a saved editor and choose **Edit draft** in
 Drafts to resume. **Attach file** uploads to the mailbox draft (up to
-3 MiB per file). Review all attachments, including files added by Outlook
-on replies. Use **Save as…** for incoming files up to 8 MiB. Live download
-verification is pending.
+10 MiB per file). Review all attachments, including files added by Outlook
+on replies. Use **Save as…** for incoming files up to 25 MiB via
+`attachments.office.net`. Live download verification is pending.
 
 **Use Outlook to label and send the saved draft.** Native submission is
 blocked until Rusty Outlook can enforce the mailbox sensitivity-label policy.
