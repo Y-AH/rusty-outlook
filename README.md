@@ -74,3 +74,12 @@ dependencies and live verification. Browser tests use disposable profiles.
 See [AGENTS.md](AGENTS.md) for contribution boundaries, [CONTEXT.md](CONTEXT.md)
 for mailbox vocabulary and the [documentation index](docs/README.md) for
 architecture, contracts and plans.
+
+## Attribution
+
+Rusty Outlook is inspired by [Rusty Teams](https://github.com/danieldaeschle/rusty-teams)
+by [@danieldaeschle](https://github.com/danieldaeschle), whose native Rust +
+GPUI desktop architecture, isolated sign-in patterns and offline sync model
+informed the early design (see [docs/context.md](docs/context.md)). Rusty
+Outlook is an independent codebase and is not affiliated with or endorsed by
+Rusty Teams or Microsoft.
