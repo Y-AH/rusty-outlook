@@ -3873,10 +3873,17 @@ version = "0.1.0"
 name = "outlook-store"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "oo7",
  "outlook-core",
+ "ring",
  "rusqlite",
+ "rustix",
+ "serde",
  "serde_json",
  "tempfile",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]

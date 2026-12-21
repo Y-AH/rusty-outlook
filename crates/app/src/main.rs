@@ -82,6 +82,7 @@ fn main() -> ExitCode {
         [arg] if arg == "--connect" => return desktop::run(None),
         #[cfg(feature = "desktop")]
         [arg] if arg == "--sign-out" => {
+            outlook_store::ProtectedCache::clear_system();
             if outlook_web::sign_out().is_err() {
                 eprintln!(
                     "Could not remove the managed profile. Close Rusty Outlook and check profile ownership."

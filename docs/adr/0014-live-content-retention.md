@@ -7,8 +7,10 @@ date: 2026-12-20
 
 [ADR 0016](0016-native-rust-http-and-token-vault.md) amends authentication
 persistence below: OAuth tokens and session cookies are stored in a separate
-AEAD-encrypted vault whose key lives in the Linux OS keyring, while live mail
-content remains memory-only and out of SQLite.
+AEAD-encrypted vault whose key lives in the Linux OS keyring.
+[ADR 0018](0018-protected-mailbox-cache.md) adds an AEAD-encrypted,
+keyring-keyed offline mailbox cache within the same 32-thread / 32 MiB
+retention bounds.
 
 ## Context
 

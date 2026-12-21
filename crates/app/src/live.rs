@@ -147,6 +147,14 @@ impl Worker {
         let stop = cancel.clone();
         let join = thread::spawn(move || {
             if let Err(error) = run(config, interactive, &stop, incoming, &updates) {
+                if config.is_none()
+                    && matches!(
+                        error,
+                        Error::Expired | Error::AccessDenied | Error::Identity
+                    )
+                {
+                    outlook_store::ProtectedCache::clear_system();
+                }
                 if config.is_none() && !stop.stop.load(Ordering::Acquire) {
                     report(description(State::Failed(error)));
                 }
@@ -198,6 +206,7 @@ impl Drop for Worker {
 
 enum Source {
     Browser(Box<Session>),
+    OfflineCache,
     Synthetic(Provider),
 }
 
@@ -205,6 +214,7 @@ impl Source {
     fn page(&mut self, folder: &FolderId, position: &Position) -> Result<Page, Error> {
         match self {
             Self::Browser(session) => session.page(folder, position),
+            Self::OfflineCache => Err(Error::Offline),
             Self::Synthetic(provider) => {
                 if folder.as_str() == "archive" && !provider.config.second {
                     return demo::archive_page(position).ok_or(Error::Checkpoint);
@@ -222,6 +232,7 @@ impl Source {
     fn folders(&mut self) -> Result<Vec<FolderUpdate>, Error> {
         match self {
             Self::Browser(session) => session.folders(),
+            Self::OfflineCache => Err(Error::Offline),
             Self::Synthetic(provider) => Ok(demo::mailbox(provider.config.second)
                 .folders()
                 .iter()
@@ -256,6 +267,7 @@ impl Source {
             }
             let patch = match self {
                 Self::Browser(session) => session.retry_item(id, thread, item)?,
+                Self::OfflineCache => return Err(Error::Offline),
                 Self::Synthetic(_) => demo::retry(thread),
             };
             mail.thread_mut(id.clone()).apply_items(patch);
@@ -263,6 +275,7 @@ impl Source {
         }
         let messages = match self {
             Self::Browser(session) => session.thread(id, thread, current)?,
+            Self::OfflineCache => return Err(Error::Offline),
             Self::Synthetic(provider) if mail.thread(id).is_none() => {
                 let full = demo::mailbox(provider.config.second);
                 *mail.thread_mut(id.clone()) = full.thread(id).ok_or(Error::Protocol)?.clone();
@@ -417,6 +430,7 @@ impl Source {
                 }
                 let message = match self {
                     Self::Browser(session) => session.inbox_message(id, key, current)?,
+                    Self::OfflineCache => return Err(Error::Offline),
                     Self::Synthetic(provider) => demo::mailbox(provider.config.second)
                         .thread(id)
                         .and_then(|t| {
@@ -510,6 +524,11 @@ fn run(
     commands: mpsc::Receiver<Request>,
     updates: &async_channel::Sender<Update>,
 ) -> Result<(), Error> {
+    let mut protected_cache = if config.is_none() {
+        outlook_store::ProtectedCache::open().ok()
+    } else {
+        None
+    };
     let (mut source, mut mail, address, status, mut mode) = if let Some(config) = config {
         let status = match config.scenario {
             Scenario::Expired => return Err(Error::Expired),
@@ -580,23 +599,61 @@ fn run(
             report("Waiting for Microsoft sign-in");
             let _ = updates.send_blocking(Update::SigningIn);
         }
-        let (session, mut inbox) = Session::connect(cancel.stop.clone(), interactive)?;
-        let mut mode = Mode {
-            startup_page: inbox.previews_only,
-            roles: Arc::new(inbox.roles),
-            access: session.capabilities(),
-            label_policy: inbox.label_policy.map(Arc::new),
-            ..Default::default()
-        };
-        mode.replace_messages(inbox.single_items);
-        inbox.mail.synced_at = Some(SystemTime::now());
-        (
-            Source::Browser(Box::new(session)),
-            inbox.mail,
-            inbox.address,
-            "Connected",
-            mode,
-        )
+        match Session::connect(cancel.stop.clone(), interactive) {
+            Ok((session, mut inbox)) => {
+                let mut mode = Mode {
+                    startup_page: inbox.previews_only,
+                    roles: Arc::new(inbox.roles),
+                    access: session.capabilities(),
+                    label_policy: inbox.label_policy.map(Arc::new),
+                    ..Default::default()
+                };
+                mode.replace_messages(inbox.single_items);
+                inbox.mail.synced_at = Some(SystemTime::now());
+                if let Some(cache) = protected_cache.as_mut() {
+                    let _ = cache.save(&inbox.mail, &inbox.address);
+                }
+                (
+                    Source::Browser(Box::new(session)),
+                    inbox.mail,
+                    inbox.address,
+                    "Connected",
+                    mode,
+                )
+            }
+            Err(Error::Offline) => {
+                if let Some((cached_mail, cached_addr)) = protected_cache
+                    .as_mut()
+                    .and_then(|c| c.load().ok().flatten())
+                {
+                    let mode = Mode {
+                        startup_page: false,
+                        access: Capabilities {
+                            lists: Access::Verified,
+                            threads: Access::Verified,
+                            counts: Access::Untested,
+                            items: Access::Untested,
+                        },
+                        ..Default::default()
+                    };
+                    (
+                        Source::OfflineCache,
+                        cached_mail,
+                        cached_addr,
+                        "Offline · Cached mailbox",
+                        mode,
+                    )
+                } else {
+                    return Err(Error::Offline);
+                }
+            }
+            Err(err) => {
+                if matches!(err, Error::Expired | Error::AccessDenied | Error::Identity) {
+                    outlook_store::ProtectedCache::clear_system();
+                }
+                return Err(err);
+            }
+        }
     };
     let snapshot = |serial, mail: &Mailbox, status, mode| {
         updates.send_blocking(Update::Snapshot {
@@ -813,6 +870,11 @@ fn run(
             }
             let refreshed = candidate.synced_at != mail.synced_at;
             mail = candidate;
+            if let Some(cache) = protected_cache.as_mut()
+                && matches!(source, Source::Browser(_))
+            {
+                let _ = cache.save(&mail, &address);
+            }
             if config.is_none() {
                 report_changes(mode.access, staged.access);
                 if !confirmed_text

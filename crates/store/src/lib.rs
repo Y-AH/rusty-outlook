@@ -6,6 +6,9 @@ use outlook_core::{
 use rusqlite::{
     Connection, Error, OpenFlags, OptionalExtension, Result, TransactionBehavior, params,
 };
+mod protected;
+pub use protected::{CacheError, CacheKeyStore, CacheResult, ProtectedCache, SystemCacheKeyring};
+
 use std::{
     collections::HashSet,
     path::Path,

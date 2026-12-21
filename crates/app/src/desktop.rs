@@ -441,6 +441,7 @@ impl Reader {
         let worker = self.worker.take();
         let cleanup = cx.background_spawn(async move {
             drop(worker);
+            outlook_store::ProtectedCache::clear_system();
             outlook_web::sign_out()
         });
         cx.spawn(async move |this, cx| {
