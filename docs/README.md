@@ -19,6 +19,7 @@ describes contribution and verification boundaries.
 
 - [Context and investigation](context.md) covers goals, evidence and reuse.
 - [Implementation plan](plan.md) defines the milestones and acceptance checks.
+- [UI/UX redesign roadmap](ROADMAP.md) defines the desktop interface and rich-reading redesign milestones.
 - [Tracker](tracker.md) records status, evidence and outstanding work.
 - [Capture plan](research/capture-plan.md) describes what can still be learned
   offline and when a targeted capture would help.
