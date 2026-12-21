@@ -9,7 +9,16 @@ use url::Url;
 use crate::navigation::{
     Destination, boot_policy, callback, denied, destination, handoff, landing, outlook_origin,
 };
-use crate::{Error, Read, Result, Startup, Transport, pipe::Pipe, profile::Profile, wire};
+use crate::{
+    Error, Read, Result, Startup, Transport, pipe::Pipe, profile::Profile, vault::StoredCookie,
+    wire,
+};
+
+pub(super) struct SignInCapture {
+    pub(super) callback_url: Url,
+    pub(super) cookies: Vec<StoredCookie>,
+    pub(super) user_agent: Option<String>,
+}
 
 const LANDING: &str = "<!doctype html><meta charset=utf-8><title>Rusty Outlook</title><p>Rusty Outlook is checking this session. You can return to the app.</p>";
 const INERT_POLICY: &str =
@@ -137,6 +146,194 @@ fn startup_status(code: u64) -> Result<()> {
 }
 
 impl Browser {
+    pub(super) fn interactive_pkce(
+        cancelled: Arc<AtomicBool>,
+        authorize_url: &Url,
+        redirect_uri: &Url,
+        headless: bool,
+    ) -> Result<SignInCapture> {
+        let temp = tempfile::Builder::new()
+            .prefix("rusty-outlook-signin-")
+            .tempdir()
+            .map_err(|_| Error::Profile)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700));
+        }
+        let profile = Profile::at(&temp.path().join("rusty-outlook"))?;
+        let pipe = Pipe::launch(profile, cancelled, headless)?;
+        let mut browser = Self::attach(pipe)?;
+        let user_agent = browser
+            .pipe
+            .call(None, "Browser.getVersion", json!({}))
+            .ok()
+            .and_then(|v| v["userAgent"].as_str().map(String::from))
+            .filter(|ua| !ua.is_empty() && !ua.contains("HeadlessChrome"));
+
+        browser.call("Page.enable", json!({}))?;
+        browser.call("Network.enable", json!({}))?;
+        let tree = browser.call("Page.getFrameTree", json!({}))?;
+        let main_frame = field(&tree["frameTree"]["frame"], "id")?;
+        browser.call("Network.setBypassServiceWorker", json!({"bypass":true}))?;
+        browser.call("Network.setCacheDisabled", json!({"cacheDisabled":true}))?;
+        let patterns = json!([
+            {"urlPattern":"*","resourceType":"Document","requestStage":"Request"}
+        ]);
+        browser.call("Fetch.enable", json!({"patterns":patterns}))?;
+        let nav = browser.pipe.send(
+            Some(&browser.session),
+            "Page.navigate",
+            json!({"url": authorize_url.as_str()}),
+        )?;
+
+        let auth_origin = authorize_url.origin();
+        let cb_origin = redirect_uri.origin();
+        let cb_path = redirect_uri.path();
+        let deadline = Instant::now() + Duration::from_secs(if headless { 15 } else { 900 });
+        let mut fulfilled_callback = false;
+
+        loop {
+            let event = match browser.pipe.next(deadline) {
+                Err(Error::Offline) if !headless => return Err(Error::LoginTimeout),
+                result => result?,
+            };
+            if event["id"] == nav
+                && (!event["result"]["errorText"].is_null() || !event["error"].is_null())
+            {
+                return Err(Error::Offline);
+            }
+            if !event["error"].is_null() {
+                return Err(Error::Browser);
+            }
+            let p = &event["params"];
+            match event["method"].as_str() {
+                Some("Fetch.requestPaused") => {
+                    let request = &p["requestId"];
+                    if !p["responseErrorReason"].is_null() {
+                        return Err(Error::Offline);
+                    }
+                    let raw_url = p["request"]["url"].as_str().ok_or(Error::Browser)?;
+                    let main = p["frameId"] == main_frame;
+                    if denied(raw_url) {
+                        browser.block(request)?;
+                        return Err(Error::AccessDenied);
+                    }
+                    if let Ok(parsed) = Url::parse(raw_url)
+                        && main
+                        && parsed.origin() == cb_origin
+                        && parsed.path() == cb_path
+                    {
+                        fulfilled_callback = true;
+                        browser.document(
+                            request,
+                            INERT_POLICY,
+                            "<!doctype html><meta charset=utf-8><title>Rusty Outlook</title><p>Sign-in complete.</p>",
+                        )?;
+                        continue;
+                    }
+                    let allowed_loopback =
+                        headless && Url::parse(raw_url).is_ok_and(|u| u.origin() == auth_origin);
+                    if allowed_loopback {
+                        browser.pipe.send(
+                            Some(&browser.session),
+                            "Fetch.continueRequest",
+                            json!({"requestId": request}),
+                        )?;
+                        continue;
+                    }
+                    match destination(raw_url, true, main)? {
+                        Destination::Login => {
+                            browser.pipe.send(
+                                Some(&browser.session),
+                                "Fetch.continueRequest",
+                                json!({"requestId": request}),
+                            )?;
+                        }
+                        Destination::Outlook | Destination::Block => {
+                            browser.block(request)?;
+                        }
+                    }
+                }
+                Some("Page.frameNavigated") if p["frame"]["parentId"].is_null() => {
+                    let frame = &p["frame"];
+                    let url = field(frame, "url")?;
+                    if denied(&url) {
+                        return Err(Error::AccessDenied);
+                    }
+                    if frame["unreachableUrl"].is_string() {
+                        return Err(Error::Offline);
+                    }
+                    if frame["id"] != main_frame {
+                        return Err(Error::Browser);
+                    }
+                    if fulfilled_callback {
+                        break;
+                    }
+                }
+                _ => (),
+            }
+        }
+
+        let href = browser.call(
+            "Runtime.evaluate",
+            json!({"expression":"location.href","returnByValue":true}),
+        )?;
+        let callback_url = href["result"]["value"]
+            .as_str()
+            .and_then(|s| Url::parse(s).ok())
+            .ok_or(Error::Protocol)?;
+
+        let mut cookie_urls = vec![
+            format!("{}/", auth_origin.ascii_serialization()),
+            format!("{}/", cb_origin.ascii_serialization()),
+        ];
+        if !headless {
+            cookie_urls.push("https://outlook.office.com/".into());
+            cookie_urls.push("https://outlook.cloud.microsoft/".into());
+        }
+        let cdp_cookies = browser.call("Network.getCookies", json!({"urls": cookie_urls}))?;
+        let mut cookies = Vec::new();
+        for c in cdp_cookies["cookies"].as_array().into_iter().flatten() {
+            let (Some(raw_domain), Some(name), Some(value)) = (
+                c["domain"].as_str(),
+                c["name"].as_str(),
+                c["value"].as_str(),
+            ) else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let host_only = !raw_domain.starts_with('.');
+            let domain = raw_domain.trim_start_matches('.').to_ascii_lowercase();
+            let path = c["path"].as_str().unwrap_or("/").to_owned();
+            let expires_at = c["expires"]
+                .as_f64()
+                .filter(|e| *e > 0.0 && e.is_finite())
+                .map(|e| e as i64);
+            cookies.push(StoredCookie {
+                domain,
+                path,
+                name: name.to_owned(),
+                value: value.to_owned(),
+                expires_at,
+                secure: c["secure"].as_bool().unwrap_or(false),
+                http_only: c["httpOnly"].as_bool().unwrap_or(false),
+                host_only,
+            });
+        }
+        // Drop `browser` before `temp` so Chrome shuts down cleanly before the
+        // ephemeral profile directory is deleted.
+        drop(browser);
+        Ok(SignInCapture {
+            callback_url,
+            cookies,
+            user_agent,
+        })
+    }
+
+    #[allow(dead_code)]
     pub fn open(cancelled: Arc<AtomicBool>, headless: bool) -> Result<Self> {
         let pipe = Pipe::launch(Profile::open()?, cancelled, headless)?;
         let mut browser = Self::attach(pipe)?;
@@ -192,10 +389,12 @@ impl Browser {
         })
     }
 
+    #[allow(dead_code)]
     pub(super) fn connected(&self) -> Result<()> {
         self.pipe.profile().clear_prompt()
     }
 
+    #[allow(dead_code)]
     pub(super) fn minimize(&mut self) {
         let Ok(result) = self.pipe.call(
             None,
@@ -535,6 +734,7 @@ impl Browser {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub fn alive(&mut self) -> Result<()> {
         let result = self.call(
             "Runtime.evaluate",

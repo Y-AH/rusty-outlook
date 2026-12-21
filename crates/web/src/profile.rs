@@ -54,6 +54,7 @@ impl Profile {
             .map_err(|_| Error::Profile)
     }
 
+    #[allow(dead_code)]
     pub fn clear_prompt(&self) -> Result<()> {
         self.check_ownership()?;
         match fs::remove_file(self.path.join(PROMPT)) {

@@ -3,7 +3,6 @@
 
 mod actions;
 mod attachments;
-#[allow(dead_code)]
 mod auth;
 pub use attachments::{Transfer, TransferResult, safe_name};
 mod compose;
@@ -11,10 +10,10 @@ pub use actions::{FolderRole, MoveConversation, ReadScope, SetRead};
 pub use compose::{DraftCommand, DraftResult, SavedDraft, Version};
 mod browser;
 mod html;
+mod http;
 mod navigation;
 mod pipe;
 mod profile;
-#[allow(dead_code)]
 mod vault;
 mod wire;
 
@@ -473,9 +472,10 @@ impl<T: Transport> Service<T> {
 #[cfg(test)]
 mod tests;
 
-/// Blocking session. Run on a dedicated worker and cancel before joining it.
+/// Blocking session backed by native Rust Tokio HTTP transport.
+/// Run on a dedicated worker and cancel before joining it.
 pub struct Session {
-    service: Service<browser::Browser>,
+    service: Service<http::HttpTransport<vault::SystemKeyring>>,
 }
 
 impl Session {
@@ -483,14 +483,8 @@ impl Session {
         cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
         interactive: bool,
     ) -> Result<(Self, Inbox)> {
-        let browser = browser::Browser::open(cancelled, !interactive)?;
-        let (mut service, inbox) = Service::connect(browser)?;
-        service.transport.connected()?;
-        if interactive {
-            // Keep this exact session. Closing the browser here can discard
-            // session cookies before the first mailbox view is published.
-            service.transport.minimize();
-        }
+        let transport = http::HttpTransport::connect(cancelled, interactive)?;
+        let (service, inbox) = Service::connect(transport)?;
         Ok((Self { service }, inbox))
     }
 
