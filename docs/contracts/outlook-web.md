@@ -363,6 +363,11 @@ inspected.
   `UpdateItem` (`SendAndSaveCopy`) set extended properties
   `X-MS-Exchange-Organization-ModifySensitivityLabel`, `msip_labels` and
   `InformationProtectionLabelId`.
+- **Directory and people search.** `POST /search/api/v1/suggestions` with
+  `Scenario: {"Name": "owa.react.compose"}`, `EntityType: "People"` and
+  `Provenances: ["Mailbox", "Directory"]` returned `Groups[].Suggestions[]`
+  entries containing `DisplayName`, `EmailAddresses`, `JobTitle`, `PeopleType`
+  and `Alias` from both the user's mailbox and the organization directory.
 - **Remaining unknowns.** Silent `authorize?prompt=none` renewal past 24 hours
   from native Rust using `ESTSAUTHPERSISTENT`, regular `GetFileAttachment`
   downloads, and live acceptance of Rust's TLS/HTTP2 stack remain to be

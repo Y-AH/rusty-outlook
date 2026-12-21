@@ -31,9 +31,9 @@ remain the foundation. The [tracker](tracker.md) owns progress and the
 | Reading pane | Repeated addresses, noisy headers, weak message card separation and cramped actions. | Milestone 3 | Critical |
 | Meeting invitations | `MeetingRequest` / `Response` / `Cancellation` items appear as unsupported with no recovery action. | Milestone 3 | High |
 | Visual design | Flat dark surfaces (`sidebar` vs `surface`), small type scale, excessive borders and weak hierarchy. | Milestone 1 | High |
-| Compose | Full-screen empty form, inline sensitivity chips, scattered formatting buttons and a hidden Send button when prerequisites are unmet. | Milestone 4 | High |
+| Compose | Full-screen empty form, inline sensitivity chips, scattered formatting buttons, local-only recipient autocomplete (cannot find colleagues in company directory) and a hidden Send button when prerequisites are unmet. | Milestone 4 | High |
 | Calendar | Raw UTC timestamps, dense ungrouped rows, one list mode and unused right-pane space. | Milestone 5 | High |
-| Navigation | Flat folder list giving equal weight to technical folders, inconsistent action placement and a permanent status bar. | Milestone 2 | Medium |
+| Navigation & search | Flat folder list giving equal weight to technical folders, inconsistent action placement, local-only folder search and a permanent status bar. | Milestone 2 | Medium |
 
 ## Architecture boundaries
 
@@ -42,7 +42,7 @@ remain the foundation. The [tracker](tracker.md) owns progress and the
 | Theme & primitives | `crates/app/src/desktop/{theme,icons,ui}.rs` | Layered Light/Dark tokens, typography scale, centralized SVG paths, reusable Button/Badge/Avatar/Card/Dropdown builders. |
 | Shell & list | `crates/app/src/desktop/{shell,sidebar,list}.rs` | Left Mail/Calendar/Account rail, collapsible Favorites & Folders, unified toolbar, date-grouped virtualized list with hover quick-actions. |
 | Rich email & meetings | `crates/core/src/document.rs`, `crates/web/src/{html,wire}.rs`, `crates/app/src/desktop/{reading,files}.rs` | Inert structured HTML AST, Safe Links unwrapping, collapsed quotes/signatures, attachment cards, on-demand `attachments.office.net` inline images and meeting invite cards. |
-| Compose | `crates/app/src/desktop/compose.rs`, `compose/mailbox.rs` | Focused compose card, persistent Send button with clear disabled reason, sensitivity dropdown and integrated formatting bar. |
+| Compose & directory | `crates/web/src/people.rs`, `crates/app/src/desktop/compose.rs`, `compose/mailbox.rs` | Focused compose card, full company directory + mailbox people search (`/search/api/v1/suggestions`), persistent Send button with clear disabled reason, sensitivity dropdown and integrated formatting bar. |
 | Calendar | `crates/app/src/desktop/calendar.rs` | Local timezone display (`jiff::Zoned`), day-grouped Agenda and 7-day Week views, RSVP card and local-time personal event form. |
 | Settings & polish | `crates/app/src/desktop/settings.rs`, `panes.rs` | Settings/Account popover, shortcut sheet, responsive 680–2560 px breakpoints and RTL/contrast verification. |
 
@@ -82,7 +82,9 @@ fixture invariants.
    Account avatar buttons. Move idle sync status into the Account popover and
    show only transient toasts/errors in the header.
 3. Unify the top toolbar with a prominent primary **New mail** (or **New
-   event**) CTA, Refresh button and centered pill Search bar (`Ctrl+F`).
+   event**) CTA, Refresh button and centered pill Search bar (`Ctrl+F`) with
+   clear distinction between instant local search and full server-side
+   mailbox/people search.
 4. Redesign the virtualized conversation list with local date groups (`Today`,
    `Yesterday`, `This Week`, `Earlier`), local filter pills (`All` / `Unread` /
    `Flagged`), `32 px` sender avatars, unread accent dots, flag/category chips
@@ -141,12 +143,16 @@ confirms zero IPv4/IPv6 sockets when rendering HTML mail.
 3. Replace the six inline sensitivity chips with a compact **Sensitivity**
    dropdown button showing selectable labels, default badge and disabled
    `Outlook only` tags for RMS-encrypted labels.
-4. Add collapsible `Cc`/`Bcc` rows, inline contact autocomplete, an integrated
-   formatting and attachment toolbar directly beside the body editor, and
-   compact attachment cards.
+4. Add collapsible `Cc`/`Bcc` rows, **full company directory & mailbox people
+   search** backed by `POST /search/api/v1/suggestions` (`EntityType: "People"`,
+   `Provenances: ["Mailbox", "Directory"]`, debounced and cancellable, showing
+   display name, email address and job title alongside local recent contacts),
+   an integrated formatting and attachment toolbar directly beside the body
+   editor, and compact attachment cards.
 
 **Exit check.** Existing draft, reply, attachment and ADR 0017 label-policy
-tests pass alongside unit tests for the Send-readiness reason state machine.
+tests pass alongside unit tests for the Send-readiness reason state machine and
+directory people search parsing, debouncing and offline fallback.
 
 ## Milestone 5 — Calendar redesign
 
