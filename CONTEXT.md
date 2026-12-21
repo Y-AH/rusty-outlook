@@ -8,8 +8,10 @@ The client targets everyday mail and calendar use. See the
 
 ### Account
 
-The signed-in identity. A browser profile can retain a session after the app
-closes. Cache access must still be tied to the intended account and mailbox.
+The signed-in identity. Under [ADR 0016](docs/adr/0016-native-rust-http-and-token-vault.md),
+an OS-keyring-encrypted local vault stores OAuth tokens and session cookies so
+the native Rust HTTP client can resume without keeping a browser running.
+Cache access must still be tied to the intended account and mailbox.
 
 ### Mailbox
 

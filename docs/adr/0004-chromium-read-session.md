@@ -8,7 +8,10 @@ date: 2026-12-16
 [ADR 0006](0006-browser-inbox-previews.md) amends the startup POST rule below.
 [ADR 0010](0010-browser-application-authorization.md) permits the verified
 startup POST's in-memory application authorization headers to accompany the
-typed same-origin reads. All other browser and read restrictions remain in force.
+typed same-origin reads. [ADR 0016](0016-native-rust-http-and-token-vault.md)
+supersedes the ongoing Chromium transport and `read.js` fetch layer with a
+native Rust HTTP client and keyring-encrypted credential vault, keeping
+Chromium solely for interactive sign-in.
 
 [ADR 0011](0011-desktop-mail.md) supersedes the initial product and launch restrictions.
 

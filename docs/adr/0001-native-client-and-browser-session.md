@@ -6,6 +6,10 @@ date: 2026-12-16
 # Native client with browser-managed sign-in
 
 [ADR 0011](0011-desktop-mail.md) supersedes the initial product and launch restrictions.
+[ADR 0016](0016-native-rust-http-and-token-vault.md) supersedes ongoing
+browser-session transport and profile persistence: Chromium is used only for
+interactive Microsoft sign-in and MFA, while native Rust owns encrypted
+token/cookie persistence and Outlook HTTP traffic.
 
 ## Context
 

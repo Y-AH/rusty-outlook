@@ -5,6 +5,11 @@ date: 2026-12-20
 
 # Launch a single native mail application
 
+[ADR 0016](0016-native-rust-http-and-token-vault.md) supersedes keeping a
+minimized or headless Chromium child running after sign-in: native Rust owns
+the runtime HTTP transport and encrypted credential vault, spawning Chromium
+only when interactive authentication is required.
+
 ## Context
 
 The initial read milestone demonstrated live primary mailbox access and body

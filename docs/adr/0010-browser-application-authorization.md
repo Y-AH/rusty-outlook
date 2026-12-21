@@ -6,6 +6,9 @@ date: 2026-12-20
 # Reuse the browser's own application authorization for typed reads
 
 [ADR 0012](0012-mailbox-actions.md) extends this transport to typed mailbox actions.
+[ADR 0016](0016-native-rust-http-and-token-vault.md) supersedes startup-header
+scraping and browser-bound dispatch with native Rust OAuth2 token exchange,
+keyring-encrypted persistence and direct Rust HTTP transport.
 
 ## Context
 

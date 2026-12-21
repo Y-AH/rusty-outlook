@@ -10,6 +10,8 @@ startup POST's in-memory application authorization headers to the typed
 same-origin reads.
 
 [ADR 0011](0011-desktop-mail.md) supersedes the initial product and launch restrictions.
+[ADR 0016](0016-native-rust-http-and-token-vault.md) supersedes browser-originated
+`StartupData` interception with native Rust PKCE sign-in and direct Rust HTTP calls.
 
 ## Context
 

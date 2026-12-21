@@ -5,6 +5,11 @@ date: 2026-12-20
 
 # Bound live content to a verified session
 
+[ADR 0016](0016-native-rust-http-and-token-vault.md) amends authentication
+persistence below: OAuth tokens and session cookies are stored in a separate
+AEAD-encrypted vault whose key lives in the Linux OS keyring, while live mail
+content remains memory-only and out of SQLite.
+
 ## Context
 
 Full conversation reads can return two body representations per message.

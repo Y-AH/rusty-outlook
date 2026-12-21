@@ -326,6 +326,50 @@ live 401s. There is no otherwise identical request without the header
 in this export to isolate its effect. Do not derive credentials from the
 capture or assume that changing the host would establish access.
 
+## OAuth2 PKCE and token lifecycle on 2026-12-21
+
+Reviewed a fresh 2026-12-21 Firefox capture on `outlook.cloud.microsoft`
+(1,862 entries; kept private and outside the repository). Only protocol
+structure, header names, cookie names/attributes and numeric lifetimes were
+inspected.
+
+- **Interactive authorization.** `GET login.microsoftonline.com/common/oauth2/v2.0/authorize`
+  used `client_id=9199bf20-a13f-4107-85dc-02114787ef48`, `response_type=code`,
+  `response_mode=fragment`, `code_challenge_method=S256`,
+  `redirect_uri=https://outlook.cloud.microsoft/mail/` and
+  `scope=https://outlook.office.com/.default openid profile offline_access`.
+  The login sequence set `ESTSAUTHPERSISTENT` on `.login.microsoftonline.com`
+  with a 90-day expiry (`HttpOnly`, `Secure`, `SameSite=None`) alongside
+  `ESTSAUTH` and `ESTSAUTHLIGHT`.
+- **Token exchange and refresh.** `POST login.microsoftonline.com/common/oauth2/v2.0/token`
+  (`grant_type=authorization_code`) and ten subsequent
+  `POST login.microsoftonline.com/organizations/oauth2/v2.0/token`
+  (`grant_type=refresh_token`) calls all carried
+  `Origin: https://outlook.cloud.microsoft` and **no `Cookie` header**.
+  The primary OWA `access_token` had `aud=https://outlook.office.com` and a
+  ~25-hour lifetime (`expires_in` ≈ 90,071 s). Across rotated refresh calls,
+  `refresh_token_expires_in` counted down monotonically from 86,400 s
+  (86,399 → 86,369 s), confirming Entra's fixed 24-hour SPA refresh-token
+  window.
+- **OWA cookies and writes.** `POST /owa/startupdata.ashx` accepted the Bearer
+  token and returned `Set-Cookie` for `OWAAppIdType`, `luat`,
+  `SuiteServiceProxyKey` and `UC`. All 90+ examined `service.svc` calls —
+  including `CreateItem`, `UpdateItem` (`IsRead` and `SendAndSaveCopy`) and
+  `ApplyConversationAction` (`SetReadState`) — carried `Authorization: Bearer`
+  and **no `X-OWA-CANARY` header**. Inline image fetches on
+  `attachments.office.net` used `Authorization: Bearer` with no `Cookie`
+  header.
+- **Sensitivity labels.** `GET /compliancepolicy/api/v1.0/user/label`
+  returned the tenant's label policy metadata (`PolicySetting_mandatory`,
+  `PolicySetting_default`, label IDs and protection fields), and
+  `UpdateItem` (`SendAndSaveCopy`) set extended properties
+  `X-MS-Exchange-Organization-ModifySensitivityLabel`, `msip_labels` and
+  `InformationProtectionLabelId`.
+- **Remaining unknowns.** Silent `authorize?prompt=none` renewal past 24 hours
+  from native Rust using `ESTSAUTHPERSISTENT`, regular `GetFileAttachment`
+  downloads, and live acceptance of Rust's TLS/HTTP2 stack remain to be
+  verified live under [ADR 0016](../adr/0016-native-rust-http-and-token-vault.md).
+
 ## Reading the evidence
 
 **Observed** means a complete request or response was present in a capture.

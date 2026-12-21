@@ -75,6 +75,7 @@ remains unsent after unexpected attachment entries. No second submission.
 | C06 | One identified Inbox message | Item body path verified live | A live thread read after [ADR 0010](adr/0010-browser-application-authorization.md) retrieved plain text. The automatic single-item fallback still needs live confirmation. |
 | D04 | Reply context and expanded text | Tested offline | [Reading pane](../crates/app/src/desktop/reading.rs) and [reader checks](operations/runbook.md#check-the-desktop-reader). |
 | D05 | Multiline Inbox previews | Tested offline | Reproduced vertically clipped subjects with synthetic CRLF text. Inspected corrected rows, wrapping subjects and selection on resize across 680–2560 px, light and dark themes and Arabic text. |
+| N01 | Native Rust HTTP transport and keyring credential vault | Planned ([ADR 0016](adr/0016-native-rust-http-and-token-vault.md)) | Phase 0 ADR and protocol evidence recorded on 2026-12-21. Phases 1–4 implement the encrypted vault, OAuth2 PKCE/refresh engine, Rust HTTP transport and sign-in-only Chromium cleanup. |
 
 ## Single-message and display checks on 2026-12-20
 

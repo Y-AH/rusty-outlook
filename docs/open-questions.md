@@ -5,9 +5,11 @@ linking its test, observation or accepted ADR and updating the [tracker](tracker
 
 ## Session and account
 
-- Can the dedicated profile resume an authorized Outlook session after a
-  restart and after expiry? Exercise interactive sign-in, refusal and sign-out
-  on an approved test account.
+- Can the native Rust transport ([ADR 0016](adr/0016-native-rust-http-and-token-vault.md))
+  resume across restarts using the keyring-encrypted vault within 24 hours via
+  `grant_type=refresh_token` and past 24 hours via silent `authorize?prompt=none`
+  using `ESTSAUTHPERSISTENT`? Exercise interactive sign-in, cold restart,
+  refresh, refusal and sign-out on an approved test account.
 - Normal launch verified the [independent Inbox, conversations and folder
   counts](tracker.md#normal-application-on-2026-12-20). Confirm live
   continuation, automatic single-item fallback and other folder views.

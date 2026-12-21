@@ -40,6 +40,7 @@ describes contribution and verification boundaries.
 - [ADR 0013 — Separate local composition from mailbox delivery](adr/0013-session-composition.md)
 - [ADR 0014 — Bound live content to a verified session](adr/0014-live-content-retention.md)
 - [ADR 0015 — Save and submit versioned drafts separately](adr/0015-mailbox-composition.md)
+- [ADR 0016 — Move Outlook HTTP transport and token lifecycle into native Rust](adr/0016-native-rust-http-and-token-vault.md)
 
 ## Contracts
 
