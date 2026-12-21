@@ -16,6 +16,8 @@ scraper = { version = "0.23.1", default-features = false }
 ego-tree = "0.10.0"
 tempfile = "3"
 oo7 = { version = "0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
-tokio = { version = "1", features = ["rt", "time", "net"] }
+tokio = { version = "1", features = ["rt", "time", "net", "macros"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["http2", "rustls-tls-native-roots", "rustls-tls-webpki-roots", "gzip", "deflate", "system-proxy"] }
 ring = "0.17"
+uuid = { version = "1", features = ["v4"] }
 zeroize = { version = "1", features = ["derive"] }

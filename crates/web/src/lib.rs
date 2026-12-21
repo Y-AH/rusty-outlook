@@ -3,6 +3,8 @@
 
 mod actions;
 mod attachments;
+#[allow(dead_code)]
+mod auth;
 pub use attachments::{Transfer, TransferResult, safe_name};
 mod compose;
 pub use actions::{FolderRole, MoveConversation, ReadScope, SetRead};
