@@ -12,6 +12,8 @@ mod html;
 mod navigation;
 mod pipe;
 mod profile;
+#[allow(dead_code)]
+mod vault;
 mod wire;
 
 use outlook_core::{
@@ -553,8 +555,10 @@ impl Session {
     }
 }
 
-/// Forget this application's local session, including Chromium's cookie jar.
-/// An open browser or another running instance prevents removal.
+/// Forget this application's local session, including the encrypted vault and
+/// any managed Chromium profile. An open browser or another running instance
+/// prevents profile removal.
 pub fn sign_out() -> Result<()> {
+    vault::clear_system()?;
     profile::Profile::open()?.remove()
 }
