@@ -83,3 +83,7 @@ GPUI desktop architecture, isolated sign-in patterns and offline sync model
 informed the early design (see [docs/context.md](docs/context.md)). Rusty
 Outlook is an independent codebase and is not affiliated with or endorsed by
 Rusty Teams or Microsoft.
+
+## License
+
+Licensed under the [MIT License](LICENSE).
