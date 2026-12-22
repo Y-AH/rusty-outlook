@@ -12,6 +12,7 @@ pub use actions::{FolderRole, MoveConversation, ReadScope, SetFlag, SetRead};
 pub use compose::{DraftCommand, DraftResult, SavedDraft, Version};
 mod browser;
 mod html;
+pub use html::{RichBlock, RichDocument, rich_document};
 mod http;
 mod labels;
 pub use labels::{LabelPolicy, SensitivityLabel};
@@ -501,8 +502,19 @@ impl Session {
         interactive: bool,
     ) -> Result<(Self, Inbox)> {
         let transport = http::HttpTransport::connect(cancelled, interactive)?;
-        let (service, inbox) = Service::connect(transport)?;
+        let (mut service, inbox) = Service::connect(transport)?;
+        service.transport.remember_primary_mailbox(&inbox)?;
         Ok((Self { service }, inbox))
+    }
+
+    /// Offline display requires the cache identity to match the last verified
+    /// primary mailbox recorded in the current local sign-in vault.
+    pub fn matches_offline_mailbox(mail: &Mailbox, address: &str) -> bool {
+        vault::Vault::open()
+            .and_then(|mut vault| vault.load())
+            .ok()
+            .flatten()
+            .is_some_and(|state| state.matches_primary_mailbox(mail, address))
     }
 
     pub fn move_conversation(&mut self, mail: &Mailbox, change: &MoveConversation) -> Result<()> {

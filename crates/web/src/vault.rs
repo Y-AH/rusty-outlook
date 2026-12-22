@@ -45,6 +45,8 @@ pub(crate) struct VaultState {
     pub origin: String,
     pub tenant_id: Option<String>,
     pub address: Option<String>,
+    #[serde(default)]
+    pub primary_mailbox: Option<(String, String, String)>,
     pub access_token: String,
     pub access_expires_at: i64,
     pub refresh_token: String,
@@ -58,6 +60,19 @@ pub(crate) struct VaultState {
 }
 
 impl VaultState {
+    pub(crate) fn matches_primary_mailbox(
+        &self,
+        mail: &outlook_core::Mailbox,
+        address: &str,
+    ) -> bool {
+        self.primary_mailbox
+            .as_ref()
+            .is_some_and(|(account, mailbox, verified_address)| {
+                account == mail.account().as_str()
+                    && mailbox == mail.id().as_str()
+                    && verified_address == address
+            })
+    }
     /// Insert or replace a cookie. Returns `true` when the change is material
     /// enough to persist (added, value changed, deleted, or expiry moved by >1h).
     pub(crate) fn upsert_cookie(&mut self, mut cookie: StoredCookie, now: i64) -> bool {
@@ -562,11 +577,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn offline_cache_needs_the_verified_account_mailbox_and_address() {
+        let mut state = sample_state();
+        let mail =
+            outlook_core::Mailbox::new("Account".parse().unwrap(), "Mailbox".parse().unwrap());
+        assert!(!state.matches_primary_mailbox(&mail, "alex@example.invalid"));
+        state.primary_mailbox = Some((
+            "Account".into(),
+            "Mailbox".into(),
+            "alex@example.invalid".into(),
+        ));
+        assert!(state.matches_primary_mailbox(&mail, "alex@example.invalid"));
+        assert!(!state.matches_primary_mailbox(&mail, "other@example.invalid"));
+        let other =
+            outlook_core::Mailbox::new("Account".parse().unwrap(), "mailbox".parse().unwrap());
+        assert!(!state.matches_primary_mailbox(&other, "alex@example.invalid"));
+    }
+
     fn sample_state() -> VaultState {
         VaultState {
             origin: "https://outlook.cloud.microsoft".into(),
             tenant_id: Some("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".into()),
             address: Some("alex@example.invalid".into()),
+            primary_mailbox: None,
             access_token: "synthetic-access-token".into(),
             access_expires_at: 1_800_000_000,
             refresh_token: "synthetic-refresh-token".into(),

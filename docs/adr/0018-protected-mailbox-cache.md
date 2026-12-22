@@ -5,6 +5,9 @@ date: 2026-12-21
 
 # Encrypt live mailbox snapshots for offline access
 
+The file format and key lifecycle are amended by
+[ADR 0020](0020-sqlcipher-mailbox-cache.md).
+
 Amends [ADR 0002](0002-mailbox-cache-and-sync.md) and
 [ADR 0014](0014-live-content-retention.md).
 

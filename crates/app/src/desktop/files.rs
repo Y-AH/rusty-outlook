@@ -8,27 +8,41 @@ impl Reader {
         &self,
         item: &Item,
         file: &Attachment,
-        index: usize,
+        index: (usize, usize),
         cx: &mut Context<Self>,
     ) -> Div {
         let size = file
             .size
             .map(|n| format!(" · {} KB", n.div_ceil(1024)))
             .unwrap_or_default();
-        let kind = if file.inline { "Inline" } else { "Attachment" };
         let name = safe_name(&file.name);
-        let mime = file
-            .content_type
-            .as_deref()
-            .map(single_line)
-            .unwrap_or_default();
-        let row = line().gap_2().text_sm().child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(format!("{kind}  {name}  {mime}{size}")),
-        );
+        let kind = std::path::Path::new(&name)
+            .extension()
+            .and_then(|value| value.to_str())
+            .filter(|value| value.len() <= 8)
+            .unwrap_or("File")
+            .to_uppercase();
+        let row = line()
+            .gap_2()
+            .text_sm()
+            .p_2()
+            .rounded_md()
+            .bg(rgb(self.colors.sidebar))
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(self.colors.wash))
+                    .child(kind),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(format!("{name}{size}")),
+            );
         let Some(id) = file.id.clone() else {
             return row;
         };
@@ -54,7 +68,7 @@ impl Reader {
         let key = item.id.clone();
         row.child(
             div()
-                .id(("download", index))
+                .id(format!("download-{}-{}", index.0, index.1))
                 .cursor_pointer()
                 .text_color(rgb(self.colors.blue))
                 .child("Save as…")

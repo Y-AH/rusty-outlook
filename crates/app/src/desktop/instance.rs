@@ -17,15 +17,15 @@ pub struct Instance {
 }
 
 impl Instance {
-    pub fn claim() -> io::Result<Option<Self>> {
+    pub fn claim(activate: bool) -> io::Result<Option<Self>> {
         let dir = env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .ok_or(io::ErrorKind::NotFound)?;
-        Self::bind(&dir)
+        Self::bind(&dir, activate)
     }
 
-    fn bind(dir: &Path) -> io::Result<Option<Self>> {
+    fn bind(dir: &Path, activate: bool) -> io::Result<Option<Self>> {
         let meta = dir.symlink_metadata()?;
         if !meta.is_dir() || meta.mode() & 0o077 != 0 {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -57,7 +57,7 @@ impl Instance {
                     }));
                 }
                 Err(std::fs::TryLockError::WouldBlock) => {
-                    if sender.send_to(b"activate", &path).is_ok() {
+                    if !activate || sender.send_to(b"activate", &path).is_ok() {
                         return Ok(None);
                     }
                     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -89,7 +89,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
         assert!(
-            matches!(Instance::bind(dir.path()), Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
+            matches!(Instance::bind(dir.path(), true), Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
         );
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
@@ -98,8 +98,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let claim = || Instance::bind(dir.path()).unwrap();
+        let claim = || Instance::bind(dir.path(), true).unwrap();
         let primary = claim().unwrap();
+        assert!(!primary.activated());
+        assert!(Instance::bind(dir.path(), false).unwrap().is_none());
         assert!(!primary.activated());
         assert!(claim().is_none());
         assert!(primary.activated());

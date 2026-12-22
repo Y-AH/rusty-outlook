@@ -93,6 +93,21 @@ fn startup_status_error(code: u16) -> Result<()> {
 }
 
 impl HttpTransport<SystemKeyring> {
+    pub(super) fn remember_primary_mailbox(&mut self, inbox: &crate::Inbox) -> Result<()> {
+        if !self
+            .state
+            .matches_primary_mailbox(&inbox.mail, &inbox.address)
+        {
+            self.state.primary_mailbox = Some((
+                inbox.mail.account().as_str().to_owned(),
+                inbox.mail.id().as_str().to_owned(),
+                inbox.address.clone(),
+            ));
+            self.vault.save(&self.state)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn connect(cancelled: Arc<AtomicBool>, interactive: bool) -> Result<Self> {
         let rt = build_runtime()?;
         let http = build_client()?;
@@ -882,6 +897,7 @@ mod tests {
             origin: base.clone(),
             tenant_id: Some("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".into()),
             address: Some("alex@example.invalid".into()),
+            primary_mailbox: None,
             access_token: "initial-access-token".into(),
             access_expires_at: now + 3600,
             refresh_token: "initial-refresh-token".into(),
@@ -1018,6 +1034,7 @@ mod tests {
             origin: base.clone(),
             tenant_id: None,
             address: None,
+            primary_mailbox: None,
             access_token: "tok".into(),
             access_expires_at: now + 3600,
             refresh_token: "rt".into(),

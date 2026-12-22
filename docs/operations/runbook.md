@@ -50,6 +50,21 @@ strace -f -e trace=socket,connect,execve target/debug/rusty-outlook --demo
 The synthetic tracking URL also has an [offline regression test](../../crates/core/tests/thread.rs).
 This check covers the demo process. Live mailbox behavior requires a separate check.
 
+### Check the work-mail showcase
+
+1. Launch `cargo run --locked -- --demo showcase`. In **Facilities briefing**,
+   inspect the table and Arabic text, expand **Signature** and **Quoted
+   history**, and check the two file cards and the inline-image count.
+2. Click **Review room allocations**. Check `facilities.example.invalid/rooms`
+   in the destination prompt and use **Cancel**. The demo has no browser action.
+3. Open **Invitation: Facilities review**, then **View in Calendar**. Respond
+   to the synthetic invitation and verify that its response is reflected after reload.
+4. Repeat the reading steps at 680 logical pixels with the dark theme (`D`).
+   Append `showcase` to the `strace` command above to trace the same path.
+
+For the encrypted cache, run `cargo test --locked -p outlook-store protected`.
+The test does not need Secret Service or Outlook.
+
 ## Diagnose a local verification failure
 
 1. Check `git status --short --branch`, `rustc --version` and `cargo --version`.

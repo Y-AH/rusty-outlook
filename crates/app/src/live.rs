@@ -156,7 +156,7 @@ impl Worker {
                         Error::Expired | Error::AccessDenied | Error::Identity
                     )
                 {
-                    outlook_store::ProtectedCache::clear_system();
+                    let _ = outlook_store::ProtectedCache::clear_system();
                 }
                 if config.is_none() && !stop.stop.load(Ordering::Acquire) {
                     report(description(State::Failed(error)));
@@ -222,7 +222,7 @@ impl Source {
                 if folder.as_str() == "archive" && !provider.config.second {
                     return demo::archive_page(position).ok_or(Error::Checkpoint);
                 }
-                let mail = demo::mailbox(provider.config.second);
+                let mail = provider.fixture();
                 let folder = mail.folder(folder).ok_or(Error::Protocol)?;
                 Ok(Page {
                     rows: folder.rows().to_vec(),
@@ -236,7 +236,8 @@ impl Source {
         match self {
             Self::Browser(session) => session.folders(),
             Self::OfflineCache => Err(Error::Offline),
-            Self::Synthetic(provider) => Ok(demo::mailbox(provider.config.second)
+            Self::Synthetic(provider) => Ok(provider
+                .fixture()
                 .folders()
                 .iter()
                 .map(|f| FolderUpdate {
@@ -280,7 +281,7 @@ impl Source {
             Self::Browser(session) => session.thread(id, thread, current)?,
             Self::OfflineCache => return Err(Error::Offline),
             Self::Synthetic(provider) if mail.thread(id).is_none() => {
-                let full = demo::mailbox(provider.config.second);
+                let full = provider.fixture();
                 *mail.thread_mut(id.clone()) = full.thread(id).ok_or(Error::Protocol)?.clone();
                 return Ok(());
             }
@@ -434,7 +435,8 @@ impl Source {
                 let message = match self {
                     Self::Browser(session) => session.inbox_message(id, key, current)?,
                     Self::OfflineCache => return Err(Error::Offline),
-                    Self::Synthetic(provider) => demo::mailbox(provider.config.second)
+                    Self::Synthetic(provider) => provider
+                        .fixture()
                         .thread(id)
                         .and_then(|t| {
                             t.items().iter().find(|item| {
@@ -628,6 +630,7 @@ fn run(
                 if let Some((cached_mail, cached_addr)) = protected_cache
                     .as_mut()
                     .and_then(|c| c.load().ok().flatten())
+                    .filter(|(mail, address)| Session::matches_offline_mailbox(mail, address))
                 {
                     let mode = Mode {
                         startup_page: false,
@@ -652,7 +655,7 @@ fn run(
             }
             Err(err) => {
                 if matches!(err, Error::Expired | Error::AccessDenied | Error::Identity) {
-                    outlook_store::ProtectedCache::clear_system();
+                    let _ = outlook_store::ProtectedCache::clear_system();
                 }
                 return Err(err);
             }
@@ -679,6 +682,9 @@ fn run(
     let mut confirmed_recheck = false;
     let mut confirmed_text = false;
     let mut retention = retention::Retention::default();
+    let mut showcase_calendar = config
+        .filter(|config| config.scenario == Scenario::Showcase)
+        .map(|_| demo::ShowcaseCalendar::new(jiff::Zoned::now().date()));
     while !cancel.stop.load(Ordering::Acquire) {
         let mut request = match commands.recv_timeout(Duration::from_millis(100)) {
             Ok(request) => request,
@@ -733,6 +739,14 @@ fn run(
                     let _ =
                         updates.send_blocking(Update::Stale(id, "Calendar unavailable offline"));
                     continue;
+                }
+                Source::Synthetic(_) if let Some(calendar) = &mut showcase_calendar => {
+                    let Some(result) = calendar.apply(command) else {
+                        let _ = updates
+                            .send_blocking(Update::Stale(id, "Invalid demo calendar request"));
+                        continue;
+                    };
+                    result
                 }
                 Source::Synthetic(_) => match &**command {
                     outlook_web::CalendarCommand::LoadRange { .. } => {

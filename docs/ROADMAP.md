@@ -5,7 +5,7 @@ cross-platform support and automated multi-platform releases. This roadmap is
 updated as milestones are completed. The native Rust backend
 ([ADR 0016](adr/0016-native-rust-http-and-token-vault.md)),
 sensitivity-label enforcement ([ADR 0017](adr/0017-sensitivity-labels-and-compliant-send.md))
-and encrypted offline cache ([ADR 0018](adr/0018-protected-mailbox-cache.md))
+and encrypted offline cache ([ADR 0020](adr/0020-sqlcipher-mailbox-cache.md))
 remain the foundation. The [tracker](tracker.md) owns verification status and
 the [implementation plan](plan.md) records the original functional milestones.
 
@@ -58,6 +58,9 @@ sequentially `1 → 2 → 3 → 4 → 5 → 6 → 7 → 8`. Commit and verify af
 milestone.
 
 ## Milestone 1 — Design system, components and realistic fixtures
+
+The offline showcase and shared reader styles are available as `--demo showcase`.
+See [tracker U01](tracker.md#current-work) for the checks completed so far.
 
 1. Introduce layered Light and Dark palettes in `desktop/theme.rs` (`bg_rail`,
    `bg_sidebar`, `bg_canvas`, `bg_elevated`, `bg_subtle`, `bg_hover`,

@@ -13,6 +13,7 @@ const USAGE: &str = "Usage: rusty-outlook [option]
   Open your mailbox in Rusty Outlook.
 
   --demo                   Open a synthetic inbox in memory.
+  --demo showcase          Open the synthetic work-mail showcase.
   --demo-persistent        Use synthetic SQLite storage.
   --forget-demo [switch]   Clear one synthetic account with the reader closed.
   --sign-out               Forget the managed Chromium profile.
@@ -82,11 +83,15 @@ fn main() -> ExitCode {
         [arg] if arg == "--connect" => return desktop::run(None),
         #[cfg(feature = "desktop")]
         [arg] if arg == "--sign-out" => {
-            outlook_store::ProtectedCache::clear_system();
-            if outlook_web::sign_out().is_err() {
+            let Ok(Some(_instance)) = desktop::instance::Instance::claim(false) else {
                 eprintln!(
-                    "Could not remove the managed profile. Close Rusty Outlook and check profile ownership."
+                    "Close Rusty Outlook and use the same desktop session before signing out."
                 );
+                return ExitCode::FAILURE;
+            };
+            let cache = outlook_store::ProtectedCache::clear_system();
+            if outlook_web::sign_out().is_err() || cache.is_err() {
+                eprintln!("Could not clear all local sign-in or mailbox data.");
                 return ExitCode::FAILURE;
             }
             println!("Signed out of Rusty Outlook locally.");

@@ -44,6 +44,8 @@ describes contribution and verification boundaries.
 - [ADR 0016 — Move Outlook HTTP transport and token lifecycle into native Rust](adr/0016-native-rust-http-and-token-vault.md)
 - [ADR 0017 — Load sensitivity-label policy and enforce labels on native send](adr/0017-sensitivity-labels-and-compliant-send.md)
 - [ADR 0018 — Encrypt live mailbox snapshots for offline access](adr/0018-protected-mailbox-cache.md)
+- [ADR 0019 — Render structured synthetic mail with native controls](adr/0019-inert-rich-mail-showcase.md)
+- [ADR 0020 — Store the active mailbox cache in SQLCipher](adr/0020-sqlcipher-mailbox-cache.md)
 
 ## Contracts
 

@@ -1,10 +1,132 @@
 //! Plain text for the two authorized message body fields. No browser DOM,
 //! resource loader, URL resolver, CSS evaluator or HTML output.
 use ego_tree::iter::Edge;
-use scraper::{Html, Node, node::Element};
+use scraper::{ElementRef, Html, Node, Selector, node::Element};
 
 const MAX_BYTES: usize = 256 * 1024;
 const MAX_TAGS: usize = 4096;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RichBlock {
+    Heading(String),
+    Paragraph(String),
+    Table(Vec<Vec<String>>),
+    Link { text: String, href: String },
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RichDocument {
+    pub blocks: Vec<RichBlock>,
+    pub signature: Vec<RichBlock>,
+    pub quoted: Vec<RichBlock>,
+    pub inline_images: usize,
+    pub blocked_images: usize,
+}
+
+/// Parse an inert document. Only the reader decides whether a link can be
+/// reviewed; this parser never resolves or fetches its destination.
+pub fn rich_document(source: &str) -> Option<RichDocument> {
+    if source.len() > MAX_BYTES || source.matches('<').count() > MAX_TAGS {
+        return None;
+    }
+    let html = Html::parse_document(source);
+    let mut result = RichDocument::default();
+    let table_rows = Selector::parse("tr").expect("static selector");
+    let mut covered = None;
+    enum Section {
+        Quote,
+        Signature,
+    }
+    for edge in html.tree.root().traverse() {
+        let node = match edge {
+            Edge::Close(node) => {
+                if covered == Some(node.id()) {
+                    covered = None;
+                }
+                continue;
+            }
+            Edge::Open(node) => node,
+        };
+        if covered.is_some() {
+            continue;
+        }
+        let section = node.ancestors().filter_map(ElementRef::wrap).find_map(|e| {
+            if e.value().name() == "blockquote" {
+                Some(Section::Quote)
+            } else if e
+                .value()
+                .classes()
+                .any(|c| c.eq_ignore_ascii_case("signature"))
+            {
+                Some(Section::Signature)
+            } else {
+                None
+            }
+        });
+        let blocks = match section {
+            Some(Section::Quote) => &mut result.quoted,
+            Some(Section::Signature) => &mut result.signature,
+            None => &mut result.blocks,
+        };
+        if let Some(element) = ElementRef::wrap(node) {
+            let tag = element.value();
+            if skip(tag) {
+                covered = Some(node.id());
+            } else if tag.name() == "table" {
+                let rows: Vec<Vec<String>> = element
+                    .select(&table_rows)
+                    .take(64)
+                    .filter(|row| {
+                        !row.ancestors()
+                            .take_while(|n| n.id() != node.id())
+                            .filter_map(ElementRef::wrap)
+                            .any(|e| skip(e.value()))
+                    })
+                    .map(|row| {
+                        row.child_elements()
+                            .filter(|cell| {
+                                matches!(cell.value().name(), "td" | "th") && !skip(cell.value())
+                            })
+                            .take(12)
+                            .map(|cell| plain(&cell.html()).unwrap_or_default())
+                            .collect()
+                    })
+                    .collect();
+                if rows.iter().any(|row| row.len() > 1) {
+                    blocks.push(RichBlock::Table(rows));
+                    covered = Some(node.id());
+                }
+            } else if matches!(
+                tag.name(),
+                "a" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "pre"
+            ) {
+                if let Some(text) = plain(&element.html()) {
+                    blocks.push(match tag.name() {
+                        "a" if tag.attr("href").is_some() => RichBlock::Link {
+                            text,
+                            href: tag.attr("href").unwrap_or_default().to_owned(),
+                        },
+                        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => RichBlock::Heading(text),
+                        _ => RichBlock::Paragraph(text),
+                    });
+                }
+                covered = Some(node.id());
+            } else if tag.name() == "img" {
+                if tag.attr("src").is_some_and(|s| s.starts_with("cid:")) {
+                    result.inline_images += 1;
+                } else if tag.attr("src").is_some() {
+                    result.blocked_images += 1;
+                }
+            }
+        } else if let Node::Text(text) = node.value() {
+            let text = text.trim();
+            if !text.is_empty() {
+                blocks.push(RichBlock::Paragraph(text.to_owned()));
+            }
+        }
+    }
+    Some(result)
+}
 
 fn skip(element: &Element) -> bool {
     matches!(
@@ -158,6 +280,40 @@ pub(super) fn plain(source: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rich_document_keeps_data_tables_and_separates_hidden_or_collapsible_content() {
+        let doc = rich_document(
+            "<div hidden>preheader <img src='https://example.invalid'></div>\
+            <h2>Rooms</h2><table><tr><th>Team</th><th>Room</th></tr>\
+            <tr><td>التصميم</td><td>Atlas</td></tr></table><script>ignore me</script>\
+            <p><a href='https://rooms.example.invalid'>Room map</a></p>\
+            <div class='signature'>Facilities</div><blockquote>Older plan</blockquote>\
+            <img src='cid:diagram'><img src='https://tracking.example.invalid/pixel'>",
+        )
+        .unwrap();
+        assert_eq!(
+            doc.signature,
+            vec![RichBlock::Paragraph("Facilities".into())]
+        );
+        assert_eq!(doc.quoted, vec![RichBlock::Paragraph("Older plan".into())]);
+        assert_eq!((doc.inline_images, doc.blocked_images), (1, 1));
+        assert_eq!(
+            doc.blocks,
+            vec![
+                RichBlock::Heading("Rooms".into()),
+                RichBlock::Table(vec![
+                    vec!["Team".into(), "Room".into()],
+                    vec!["التصميم".into(), "Atlas".into()]
+                ]),
+                RichBlock::Link {
+                    text: "Room map".into(),
+                    href: "https://rooms.example.invalid".into()
+                },
+            ]
+        );
+        assert!(rich_document(&"<p>".repeat(MAX_TAGS + 1)).is_none());
+    }
 
     #[test]
     fn keep_multilingual_text_paragraphs_and_table_boundaries() {

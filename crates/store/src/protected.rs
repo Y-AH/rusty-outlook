@@ -1,6 +1,5 @@
-//! AEAD-encrypted live mailbox cache backed by the OS keyring (ADR 0018).
-//! Stores a bounded, account-scoped mailbox snapshot at 0600 with zero
-//! plaintext bytes or SQLite WAL/journal residue on disk.
+//! SQLCipher cache for the one active primary mailbox. The previous encrypted
+//! snapshot remains readable until the first successful SQLite commit.
 
 use base64::prelude::*;
 use outlook_core::{
@@ -16,21 +15,23 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     env,
-    fs::{self, DirBuilder},
-    io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    fs::{self, DirBuilder, File, OpenOptions},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
 
-const FILE_NAME: &str = "mailbox.cache";
+const FILE_NAME: &str = "mailbox.sqlite3";
+const LEGACY_FILE: &str = "mailbox.cache";
 const HEADER: &[u8; 5] = b"ROCH\x01";
 const NONCE_LEN: usize = 12;
 const KEY_LEN: usize = 32;
 const MAX_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 const KEYRING_LABEL: &str = "Rusty Outlook offline cache key";
-const KEYRING_ATTRS: [(&str, &str); 2] = [("application", "rusty-outlook"), ("cache", "v1")];
+const KEYRING_ATTRS: [(&str, &str); 2] =
+    [("application", "rusty-outlook"), ("cache", "sqlcipher-v1")];
+const LEGACY_ATTRS: [(&str, &str); 2] = [("application", "rusty-outlook"), ("cache", "v1")];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheError {
@@ -45,6 +46,12 @@ pub trait CacheKeyStore {
     fn get(&self) -> CacheResult<Option<[u8; KEY_LEN]>>;
     fn set(&self, key: &[u8; KEY_LEN]) -> CacheResult<()>;
     fn delete(&self) -> CacheResult<()>;
+    fn get_legacy(&self) -> CacheResult<Option<[u8; KEY_LEN]>> {
+        Ok(None)
+    }
+    fn delete_legacy(&self) -> CacheResult<()> {
+        Ok(())
+    }
 }
 
 pub struct SystemCacheKeyring;
@@ -57,13 +64,13 @@ fn run_async<F: std::future::Future>(future: F) -> CacheResult<F::Output> {
     Ok(rt.block_on(future))
 }
 
-impl CacheKeyStore for SystemCacheKeyring {
-    fn get(&self) -> CacheResult<Option<[u8; KEY_LEN]>> {
+impl SystemCacheKeyring {
+    fn read_key(attrs: &[(&str, &str); 2]) -> CacheResult<Option<[u8; KEY_LEN]>> {
         run_async(async {
             let keyring = oo7::Keyring::new().await.map_err(|_| CacheError::Keyring)?;
             keyring.unlock().await.map_err(|_| CacheError::Keyring)?;
             let items = keyring
-                .search_items(&KEYRING_ATTRS)
+                .search_items(attrs)
                 .await
                 .map_err(|_| CacheError::Keyring)?;
             let Some(item) = items.into_iter().next() else {
@@ -85,6 +92,20 @@ impl CacheKeyStore for SystemCacheKeyring {
         })?
     }
 
+    fn delete_key(attrs: &[(&str, &str); 2]) -> CacheResult<()> {
+        run_async(async {
+            let keyring = oo7::Keyring::new().await.map_err(|_| CacheError::Keyring)?;
+            keyring.unlock().await.map_err(|_| CacheError::Keyring)?;
+            keyring.delete(attrs).await.map_err(|_| CacheError::Keyring)
+        })?
+    }
+}
+
+impl CacheKeyStore for SystemCacheKeyring {
+    fn get(&self) -> CacheResult<Option<[u8; KEY_LEN]>> {
+        Self::read_key(&KEYRING_ATTRS)
+    }
+
     fn set(&self, key: &[u8; KEY_LEN]) -> CacheResult<()> {
         let encoded = Zeroizing::new(BASE64_STANDARD.encode(key));
         run_async(async {
@@ -103,21 +124,21 @@ impl CacheKeyStore for SystemCacheKeyring {
     }
 
     fn delete(&self) -> CacheResult<()> {
-        run_async(async {
-            let Ok(keyring) = oo7::Keyring::new().await else {
-                return Ok(());
-            };
-            let _ = keyring.unlock().await;
-            let _ = keyring.delete(&KEYRING_ATTRS).await;
-            Ok(())
-        })?
+        Self::delete_key(&KEYRING_ATTRS)
+    }
+
+    fn get_legacy(&self) -> CacheResult<Option<[u8; KEY_LEN]>> {
+        Self::read_key(&LEGACY_ATTRS)
+    }
+
+    fn delete_legacy(&self) -> CacheResult<()> {
+        Self::delete_key(&LEGACY_ATTRS)
     }
 }
 
 pub struct ProtectedCache<K = SystemCacheKeyring> {
     root: PathBuf,
     keys: K,
-    key: Option<Zeroizing<[u8; KEY_LEN]>>,
 }
 
 impl ProtectedCache<SystemCacheKeyring> {
@@ -125,20 +146,14 @@ impl ProtectedCache<SystemCacheKeyring> {
         Ok(Self::at(state_root()?, SystemCacheKeyring))
     }
 
-    pub fn clear_system() {
-        if let Ok(mut cache) = Self::open() {
-            let _ = cache.clear();
-        }
+    pub fn clear_system() -> CacheResult<()> {
+        Self::open()?.clear()
     }
 }
 
 impl<K: CacheKeyStore> ProtectedCache<K> {
     pub fn at(root: PathBuf, keys: K) -> Self {
-        Self {
-            root,
-            keys,
-            key: None,
-        }
+        Self { root, keys }
     }
 
     fn file_path(&self) -> PathBuf {
@@ -146,83 +161,258 @@ impl<K: CacheKeyStore> ProtectedCache<K> {
     }
 
     pub fn load(&mut self) -> CacheResult<Option<(Mailbox, String)>> {
-        let path = self.file_path();
-        let meta = match path.symlink_metadata() {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(CacheError::Io),
+        let Some(_lock) = self.lock(false)? else {
+            return Ok(None);
         };
-        checked_dir(&self.root)?;
-        if !meta.is_file()
-            || meta.uid() != rustix::process::geteuid().as_raw()
-            || meta.permissions().mode() & 0o077 != 0
-            || meta.len() > MAX_CACHE_BYTES
-        {
-            return Err(CacheError::Io);
-        }
-        let key_bytes = match self.key.as_deref() {
-            Some(cached) => Zeroizing::new(*cached),
-            None => {
-                let Some(found) = self.keys.get()? else {
-                    return Ok(None);
-                };
-                Zeroizing::new(found)
+        if private_file(&self.file_path())? {
+            let key = Zeroizing::new(self.keys.get()?.ok_or(CacheError::Keyring)?);
+            let db = self.database(&key)?;
+            use rusqlite::OptionalExtension;
+            let snapshot: Option<Vec<u8>> = db
+                .query_row(
+                    "SELECT payload FROM mailbox_snapshot WHERE slot=1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|_| CacheError::Corrupt)?;
+            if let Some(snapshot) = snapshot {
+                let snapshot = Zeroizing::new(snapshot);
+                let mut remaining = MAX_CACHE_BYTES.saturating_sub(snapshot.len() as u64);
+                let mut mail: CachedMailbox =
+                    serde_json::from_slice(&snapshot).map_err(|_| CacheError::Corrupt)?;
+                mail.folders = read_records(&db, Records::Folders, &mut remaining)?;
+                mail.threads = read_records(&db, Records::Threads, &mut remaining)?;
+                return mail.restore().map(Some);
             }
-        };
+        }
+        let path = self.root.join(LEGACY_FILE);
+        if !private_file(&path)? {
+            return Ok(None);
+        }
+        let key = Zeroizing::new(self.keys.get_legacy()?.ok_or(CacheError::Keyring)?);
         let bytes = fs::read(&path).map_err(|_| CacheError::Io)?;
-        let plaintext = decrypt(&key_bytes, &bytes)?;
         let snapshot: CachedMailbox =
-            serde_json::from_slice(plaintext.as_slice()).map_err(|_| CacheError::Corrupt)?;
-        self.key = Some(key_bytes);
-        let address = snapshot.address.clone();
-        let mail = snapshot.into_mailbox().ok_or(CacheError::Corrupt)?;
-        Ok(Some((mail, address)))
+            serde_json::from_slice(&decrypt(&key, &bytes)?).map_err(|_| CacheError::Corrupt)?;
+        snapshot.restore().map(Some)
     }
 
     pub fn save(&mut self, mail: &Mailbox, address: &str) -> CacheResult<()> {
-        private_dir(&self.root)?;
-        let key_bytes = if let Some(cached) = self.key.as_deref() {
-            Zeroizing::new(*cached)
-        } else {
-            let loaded = match self.keys.get()? {
-                Some(existing) => Zeroizing::new(existing),
-                None => {
-                    let mut fresh = Zeroizing::new([0u8; KEY_LEN]);
-                    SystemRandom::new()
-                        .fill(fresh.as_mut())
-                        .map_err(|_| CacheError::Keyring)?;
-                    self.keys.set(&fresh)?;
-                    fresh
-                }
-            };
-            self.key = Some(loaded.clone());
-            loaded
+        let _lock = self.lock(true)?;
+        let path = self.file_path();
+        let existing = private_file(&path)?;
+        let key = match self.keys.get()? {
+            Some(key) => Zeroizing::new(key),
+            None if existing => return Err(CacheError::Keyring),
+            None => {
+                let mut key = Zeroizing::new([0u8; KEY_LEN]);
+                SystemRandom::new()
+                    .fill(key.as_mut())
+                    .map_err(|_| CacheError::Keyring)?;
+                self.keys.set(&key)?;
+                key
+            }
         };
-        let snapshot = CachedMailbox::from_mailbox(mail, address);
-        let plaintext = Zeroizing::new(serde_json::to_vec(&snapshot).map_err(|_| CacheError::Io)?);
-        let ciphertext = encrypt(&key_bytes, plaintext.as_slice())?;
-        let mut tmp = tempfile::NamedTempFile::new_in(&self.root).map_err(|_| CacheError::Io)?;
-        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o600))
+        let mut snapshot = CachedMailbox::from_mailbox(mail, address);
+        let folders = std::mem::take(&mut snapshot.folders);
+        let threads = std::mem::take(&mut snapshot.threads);
+        let payload = Zeroizing::new(serde_json::to_vec(&snapshot).map_err(|_| CacheError::Io)?);
+        let mut remaining = MAX_CACHE_BYTES
+            .checked_sub(payload.len() as u64)
+            .ok_or(CacheError::Io)?;
+        if !existing {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+                .map_err(|_| CacheError::Io)?;
+        }
+        let mut db = self.database(&key)?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| CacheError::Io)?;
-        tmp.write_all(&ciphertext).map_err(|_| CacheError::Io)?;
-        tmp.as_file().sync_all().map_err(|_| CacheError::Io)?;
-        tmp.persist(self.file_path()).map_err(|_| CacheError::Io)?;
+        tx.execute("INSERT INTO mailbox_snapshot VALUES(1, ?1)
+            ON CONFLICT(slot) DO UPDATE SET payload=excluded.payload WHERE payload<>excluded.payload", [payload.as_slice()])
+            .map_err(|_| CacheError::Io)?;
+        write_records(&tx, Records::Folders, &folders, &mut remaining)?;
+        write_records(&tx, Records::Threads, &threads, &mut remaining)?;
+        tx.commit().map_err(|_| CacheError::Io)?;
+        if remove_cache_file(&self.root.join(LEGACY_FILE))? {
+            self.keys.delete_legacy()?;
+        }
         Ok(())
     }
 
     pub fn clear(&mut self) -> CacheResult<()> {
-        self.key = None;
-        let path = self.file_path();
-        match path.symlink_metadata() {
-            Ok(meta) if meta.is_file() => {
-                checked_dir(&self.root)?;
-                fs::remove_file(&path).map_err(|_| CacheError::Io)?;
+        let lock = self.lock(false)?;
+        let mut cleanup = Ok(());
+        if lock.is_some() {
+            for name in [
+                FILE_NAME,
+                "mailbox.sqlite3-journal",
+                "mailbox.sqlite3-wal",
+                "mailbox.sqlite3-shm",
+                LEGACY_FILE,
+            ] {
+                cleanup = cleanup.and(remove_cache_file(&self.root.join(name)).map(drop));
             }
-            Ok(_) => return Err(CacheError::Io),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(_) => return Err(CacheError::Io),
         }
-        self.keys.delete()
+        let key = self.keys.delete();
+        let legacy = self.keys.delete_legacy();
+        cleanup.and(key).and(legacy)
+    }
+
+    fn lock(&self, create: bool) -> CacheResult<Option<File>> {
+        if create {
+            private_dir(&self.root)?;
+        } else if matches!(self.root.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Ok(None);
+        }
+        checked_dir(&self.root)?;
+        let file = File::open(&self.root).map_err(|_| CacheError::Io)?;
+        file.lock().map_err(|_| CacheError::Io)?;
+        Ok(Some(file))
+    }
+
+    fn database(&self, key: &[u8; KEY_LEN]) -> CacheResult<rusqlite::Connection> {
+        use rusqlite::{Connection, OpenFlags, ffi};
+        use std::fmt::Write as _;
+        for name in [
+            "mailbox.sqlite3-journal",
+            "mailbox.sqlite3-wal",
+            "mailbox.sqlite3-shm",
+        ] {
+            private_file(&self.root.join(name))?;
+        }
+        let db = Connection::open_with_flags(
+            self.file_path(),
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(|_| CacheError::Io)?;
+        let mut raw = Zeroizing::new(String::with_capacity(67));
+        raw.push_str("x'");
+        for byte in key {
+            write!(raw, "{byte:02x}").map_err(|_| CacheError::Keyring)?;
+        }
+        raw.push('\'');
+        // The connection is live and sqlite3_key copies the supplied bytes.
+        // Passing the raw-key literal via the C API keeps it out of SQL.
+        let status =
+            unsafe { ffi::sqlite3_key(db.handle(), raw.as_ptr().cast(), raw.len() as i32) };
+        if status != ffi::SQLITE_OK {
+            return Err(CacheError::Keyring);
+        }
+        db.query_row("PRAGMA cipher_version", [], |row| row.get::<_, String>(0))
+            .map_err(|_| CacheError::Keyring)?;
+        db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA journal_mode=DELETE;
+            PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON;
+            CREATE TABLE IF NOT EXISTS mailbox_snapshot (
+                slot INTEGER PRIMARY KEY CHECK(slot=1),
+                payload BLOB NOT NULL CHECK(length(payload) <= 67108864)
+            );
+            CREATE TABLE IF NOT EXISTS mailbox_folders (position INTEGER PRIMARY KEY, payload BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS mailbox_threads (position INTEGER PRIMARY KEY, payload BLOB NOT NULL);")
+            .map_err(|_| CacheError::Corrupt)?;
+        Ok(db)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Records {
+    Folders,
+    Threads,
+}
+
+impl Records {
+    fn table(self) -> &'static str {
+        match self {
+            Self::Folders => "mailbox_folders",
+            Self::Threads => "mailbox_threads",
+        }
+    }
+}
+
+fn write_records(
+    tx: &rusqlite::Transaction<'_>,
+    records: Records,
+    values: &[impl Serialize],
+    remaining: &mut u64,
+) -> CacheResult<()> {
+    let table = records.table();
+    let mut put = tx
+        .prepare(&format!(
+            "INSERT INTO {table} VALUES(?1,?2) ON CONFLICT(position)
+         DO UPDATE SET payload=excluded.payload WHERE payload<>excluded.payload"
+        ))
+        .map_err(|_| CacheError::Io)?;
+    for (position, value) in values.iter().enumerate() {
+        let bytes = Zeroizing::new(serde_json::to_vec(value).map_err(|_| CacheError::Io)?);
+        *remaining = remaining
+            .checked_sub(bytes.len() as u64)
+            .ok_or(CacheError::Io)?;
+        put.execute(rusqlite::params![position, bytes.as_slice()])
+            .map_err(|_| CacheError::Io)?;
+    }
+    tx.execute(
+        &format!("DELETE FROM {table} WHERE position >= ?1"),
+        [values.len()],
+    )
+    .map_err(|_| CacheError::Io)?;
+    Ok(())
+}
+
+fn read_records<T: serde::de::DeserializeOwned>(
+    db: &rusqlite::Connection,
+    records: Records,
+    remaining: &mut u64,
+) -> CacheResult<Vec<T>> {
+    let mut query = db
+        .prepare(&format!(
+            "SELECT payload FROM {} ORDER BY position",
+            records.table()
+        ))
+        .map_err(|_| CacheError::Corrupt)?;
+    let mut rows = query.query([]).map_err(|_| CacheError::Corrupt)?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next().map_err(|_| CacheError::Corrupt)? {
+        let payload = row
+            .get_ref(0)
+            .and_then(|value| Ok(value.as_blob()?))
+            .map_err(|_| CacheError::Corrupt)?;
+        *remaining = remaining
+            .checked_sub(payload.len() as u64)
+            .ok_or(CacheError::Corrupt)?;
+        result.push(serde_json::from_slice(payload).map_err(|_| CacheError::Corrupt)?);
+    }
+    Ok(result)
+}
+
+fn private_file(path: &Path) -> CacheResult<bool> {
+    match path.symlink_metadata() {
+        Ok(meta)
+            if meta.is_file()
+                && meta.uid() == rustix::process::geteuid().as_raw()
+                && meta.permissions().mode() & 0o077 == 0
+                && meta.len() <= 3 * MAX_CACHE_BYTES =>
+        {
+            Ok(true)
+        }
+        Ok(_) => Err(CacheError::Io),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(CacheError::Io),
+    }
+}
+
+fn remove_cache_file(path: &Path) -> CacheResult<bool> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() && meta.uid() == rustix::process::geteuid().as_raw() => {
+            fs::remove_file(path).map_err(|_| CacheError::Io)?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        _ => Err(CacheError::Io),
     }
 }
 
@@ -338,6 +528,11 @@ fn unmap_participants(
 }
 
 impl CachedMailbox {
+    fn restore(self) -> CacheResult<(Mailbox, String)> {
+        let address = self.address.clone();
+        Ok((self.into_mailbox().ok_or(CacheError::Corrupt)?, address))
+    }
+
     fn from_mailbox(mail: &Mailbox, address: &str) -> Self {
         let folders = mail
             .folders()
@@ -377,12 +572,16 @@ impl CachedMailbox {
                     next_offset,
                     next_key,
                     last_offset: cp.last_offset,
-                    visited_keys: cp.visited_keys.iter().cloned().collect(),
+                    visited_keys: {
+                        let mut keys: Vec<_> = cp.visited_keys.iter().cloned().collect();
+                        keys.sort_unstable();
+                        keys
+                    },
                 }
             })
             .collect();
 
-        let threads = mail
+        let mut threads: Vec<_> = mail
             .threads()
             .map(|(id, t)| CachedThread {
                 id: id.as_str().to_owned(),
@@ -433,6 +632,7 @@ impl CachedMailbox {
                     .collect(),
             })
             .collect();
+        threads.sort_unstable_by(|a, b| a.id.cmp(&b.id));
 
         Self {
             account: mail.account().as_str().to_owned(),
@@ -582,6 +782,7 @@ fn state_root() -> CacheResult<PathBuf> {
     Ok(base.join("rusty-outlook"))
 }
 
+#[cfg(test)]
 fn encrypt(key_bytes: &[u8; KEY_LEN], plaintext: &[u8]) -> CacheResult<Vec<u8>> {
     let unbound =
         UnboundKey::new(&CHACHA20_POLY1305, key_bytes).map_err(|_| CacheError::Keyring)?;
@@ -653,18 +854,28 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    #[derive(Default)]
-    struct MemCacheKeys(RefCell<Option<[u8; KEY_LEN]>>);
+    #[derive(Default, Clone)]
+    struct MemCacheKeys {
+        key: std::rc::Rc<RefCell<Option<[u8; KEY_LEN]>>>,
+        legacy: std::rc::Rc<RefCell<Option<[u8; KEY_LEN]>>>,
+    }
     impl CacheKeyStore for MemCacheKeys {
         fn get(&self) -> CacheResult<Option<[u8; KEY_LEN]>> {
-            Ok(*self.0.borrow())
+            Ok(*self.key.borrow())
         }
         fn set(&self, key: &[u8; KEY_LEN]) -> CacheResult<()> {
-            *self.0.borrow_mut() = Some(*key);
+            *self.key.borrow_mut() = Some(*key);
             Ok(())
         }
         fn delete(&self) -> CacheResult<()> {
-            *self.0.borrow_mut() = None;
+            *self.key.borrow_mut() = None;
+            Ok(())
+        }
+        fn get_legacy(&self) -> CacheResult<Option<[u8; KEY_LEN]>> {
+            Ok(*self.legacy.borrow())
+        }
+        fn delete_legacy(&self) -> CacheResult<()> {
+            *self.legacy.borrow_mut() = None;
             Ok(())
         }
     }
@@ -713,14 +924,28 @@ mod tests {
                 details: MessageDetails::default(),
             })]);
 
+        private_dir(&root).unwrap();
+        let legacy = [42; KEY_LEN];
+        *cache.keys.legacy.borrow_mut() = Some(legacy);
+        let data = serde_json::to_vec(&CachedMailbox::from_mailbox(&mail, "alex@example.invalid"))
+            .unwrap();
+        let legacy_path = root.join(LEGACY_FILE);
+        fs::write(&legacy_path, encrypt(&legacy, &data).unwrap()).unwrap();
+        fs::set_permissions(&legacy_path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(cache.load().unwrap().unwrap().1, "alex@example.invalid");
+
         cache.save(&mail, "alex@example.invalid").unwrap();
+        assert!(!legacy_path.exists());
+        assert!(cache.keys.get_legacy().unwrap().is_none());
         let path = root.join(FILE_NAME);
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
         let raw = fs::read(&path).unwrap();
+        assert!(!raw.starts_with(b"SQLite format 3"));
         assert!(!raw.windows(16).any(|w| w == b"Secret body text"));
         assert!(!raw.windows(20).any(|w| w == b"Confidential Subject"));
 
-        let (restored, addr) = cache.load().unwrap().unwrap();
+        let mut restarted = ProtectedCache::at(root.clone(), cache.keys.clone());
+        let (restored, addr) = restarted.load().unwrap().unwrap();
         assert_eq!(addr, "alex@example.invalid");
         assert_eq!(restored.account().as_str(), "acct");
         let row = &restored.active_folder().unwrap().rows()[0];
@@ -732,10 +957,42 @@ mod tests {
             Some(&Body::Text("Secret body text".into()))
         );
 
-        // Tamper ciphertext -> fails closed.
+        // Interrupt an update with a rollback journal present; the original
+        // payload remains usable and neither file contains message text.
+        {
+            let key = cache.keys.get().unwrap().unwrap();
+            let mut db = cache.database(&key).unwrap();
+            let tx = db.transaction().unwrap();
+            tx.execute(
+                "UPDATE mailbox_snapshot SET payload=?1",
+                [b"another secret body".as_slice()],
+            )
+            .unwrap();
+            tx.execute(
+                "UPDATE mailbox_threads SET payload=?1",
+                [b"interrupted".as_slice()],
+            )
+            .unwrap();
+            let journal = fs::read(root.join("mailbox.sqlite3-journal")).unwrap();
+            assert!(
+                !journal
+                    .windows(b"Secret body text".len())
+                    .any(|w| w == b"Secret body text")
+            );
+        }
+        assert_eq!(restarted.load().unwrap().unwrap().1, "alex@example.invalid");
+        let mut locked = ProtectedCache::at(root.clone(), MemCacheKeys::default());
+        assert_eq!(locked.load().err(), Some(CacheError::Keyring));
+        assert_eq!(
+            locked.save(&mail, "alex@example.invalid").err(),
+            Some(CacheError::Keyring)
+        );
+        locked.keys.set(&[0; KEY_LEN]).unwrap();
+        assert_eq!(locked.load().err(), Some(CacheError::Corrupt));
+
+        // Tamper the encrypted schema page -> fails closed.
         let mut tampered = raw;
-        let last = tampered.len() - 1;
-        tampered[last] ^= 0x55;
+        tampered[128] ^= 0x55;
         fs::write(&path, &tampered).unwrap();
         assert_eq!(cache.load().err(), Some(CacheError::Corrupt));
 

@@ -22,7 +22,8 @@ directly from Rust over Tokio/HTTPS ([ADR 0016](docs/adr/0016-native-rust-http-a
 If sign-in is required, choose **Sign in** and complete Microsoft's prompts in
 the temporary browser window, which closes immediately after capturing the
 OAuth2 PKCE callback and Entra session cookies. **Sign out locally** deletes
-the encrypted vault, removes the keyring key and cleans up any legacy profile.
+the encrypted vault and mailbox cache, removes their keyring keys and cleans
+up any legacy profile.
 It does not revoke other Microsoft sessions.
 
 Select folders and conversations to read mail. Scroll to load older messages.
@@ -55,8 +56,20 @@ Offline demos keep the working draft in memory.
 The app checks the primary mailbox identity before showing mail. Message text
 is rendered locally with [remote content blocked](docs/adr/0003-remote-content.md).
 Click a visible HTTPS link to review its destination before opening it in
-your default browser. Mail is held in memory. Your account policy determines whether sign-in
-survives a restart. See the [tracker](docs/tracker.md) for verified features.
+your default browser. The bounded, read-only offline cache uses SQLCipher with
+a separate key in Linux Secret Service ([ADR 0020](docs/adr/0020-sqlcipher-mailbox-cache.md)).
+Your account policy determines whether sign-in survives a restart.
+See the [tracker](docs/tracker.md) for verified features.
+
+## Try without an account
+
+```sh
+cargo run --locked -- --demo showcase
+```
+
+Open the bilingual facilities thread for a table, folded signature, file cards
+and a Safe Links review. The demo Calendar includes a meeting and an all-day
+event; responses and new events stay local.
 
 ## Verify
 

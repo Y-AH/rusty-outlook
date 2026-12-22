@@ -9,6 +9,7 @@ pub enum Scenario {
     Ready,
     Offline,
     Interrupted,
+    Showcase,
     #[cfg(feature = "desktop")]
     Slow,
     #[cfg(feature = "desktop")]
@@ -40,6 +41,7 @@ impl Config {
             "" | "switch" => Scenario::Ready,
             "offline" => Scenario::Offline,
             "interrupted" => Scenario::Interrupted,
+            "showcase" if !persistent => Scenario::Showcase,
             #[cfg(feature = "desktop")]
             "slow" => Scenario::Slow,
             #[cfg(feature = "desktop")]
@@ -134,10 +136,18 @@ impl Provider {
                 return Err(Failure::Empty);
             }
         }
-        let mut mail = demo::mailbox(self.config.second);
+        let mut mail = self.fixture();
         mail.synced_at = Some(SystemTime::now());
         self.save(&mail)?;
         Ok(mail)
+    }
+
+    pub fn fixture(&self) -> Mailbox {
+        let mut mail = demo::mailbox(self.config.second);
+        if self.config.scenario == Scenario::Showcase && !self.config.second {
+            demo::populate_showcase(&mut mail);
+        }
+        mail
     }
 
     pub fn save(&mut self, mail: &Mailbox) -> Result<(), Failure> {

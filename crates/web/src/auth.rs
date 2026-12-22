@@ -247,6 +247,7 @@ impl OAuthClient {
             origin: grant.origin.to_owned(),
             tenant_id: hints.tenant_id,
             address: hints.address,
+            primary_mailbox: None,
             access_token: reply.access_token,
             access_expires_at: now.saturating_add(reply.expires_in.max(0)),
             refresh_token,

@@ -1,6 +1,7 @@
 //! Render only inert text. Expanding an item switches between local bodies.
 use super::*;
-use outlook_core::Thread;
+use outlook_core::{Body, Thread};
+use outlook_web::{RichBlock, RichDocument, rich_document};
 
 impl Reader {
     pub(super) fn toggle_text(&mut self, cx: &mut Context<Self>) {
@@ -44,12 +45,34 @@ impl Reader {
             ReadingText::Unavailable => ("No plain text available.", None),
         };
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let document = match item.unique_body() {
+            Some(Body::Html(html))
+                if self
+                    .config
+                    .is_some_and(|c| c.scenario == Scenario::Showcase) =>
+            {
+                rich_document(html)
+            }
+            _ => None,
+        };
+        let files = item.details.attachments.as_deref().unwrap_or_default();
+        let inline = files
+            .iter()
+            .filter(|file| file.inline)
+            .count()
+            .max(document.as_ref().map_or(0, |doc| doc.inline_images));
         div()
             .flex()
             .flex_col()
             .flex_shrink_0()
             .gap_3()
-            .when(thread.is_some(), |d| d.pt_5().pb_1().border_b_1())
+            .when(thread.is_some(), |d| {
+                d.my_2()
+                    .p_4()
+                    .rounded_lg()
+                    .border_1()
+                    .bg(rgb(self.colors.surface))
+            })
             .border_color(rgb(self.colors.border))
             .child(
                 line()
@@ -110,14 +133,6 @@ impl Reader {
                         )
                     }),
             )
-            .children(
-                item.details
-                    .attachments
-                    .iter()
-                    .flatten()
-                    .enumerate()
-                    .map(|(i, a)| self.attachment(item, a, index * 101 + i, cx)),
-            )
             .when(thread.is_some() && item.details.is_read.is_some(), |d| {
                 d.child(self.message_action(index, item, cx))
             })
@@ -135,14 +150,186 @@ impl Reader {
                     ),
                 |d| d.child(self.responses(item, index, cx)),
             )
-            .when_some(note, |d, label| d.child(self.detail(label.into())))
-            .child(
-                div().line_height(px(23.)).children(
+            .when_some(note.filter(|_| document.is_none()), |d, label| {
+                d.child(self.detail(label.into()))
+            })
+            .when(
+                self.config
+                    .is_some_and(|c| c.scenario == Scenario::Showcase)
+                    && item.id.as_str() == "facilities-invitation",
+                |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .p_3()
+                            .rounded_md()
+                            .bg(rgb(self.colors.sidebar))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Facilities review · Atlas"),
+                            )
+                            .child(self.detail("Meeting invitation from Noor Hamad".into()))
+                            .child(self.read_button(
+                                "showcase-open-event",
+                                "View in Calendar",
+                                Self::toggle_calendar,
+                                cx,
+                            )),
+                    )
+                },
+            )
+            .child(if let Some(document) = document {
+                self.rich_message(item, index, document, cx)
+            } else {
+                div().line_height(px(23.)).max_w(px(760.)).children(
                     text.splitn(256, "\n\n")
                         .enumerate()
                         .map(|(i, paragraph)| self.paragraph(paragraph, index * 256 + i, cx)),
-                ),
+                )
+            })
+            .when(inline > 0, |d| {
+                let key = (item.id.clone(), "Inline attachments");
+                let open = self.expanded_sections.contains(&key);
+                let status = if open {
+                    "Hide inline images"
+                } else {
+                    "Show inline attachments"
+                };
+                if self.config.is_some() {
+                    return d
+                        .child(self.detail(format!("{inline} inline images · images not loaded")));
+                }
+                d.child(
+                    div()
+                        .id(("inline-attachments", index))
+                        .cursor_pointer()
+                        .text_color(rgb(self.colors.blue))
+                        .text_sm()
+                        .child(format!("{status} ({inline})"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.expanded_sections.remove(&key) {
+                                this.expanded_sections.insert(key.clone());
+                            }
+                            cx.notify();
+                        })),
+                )
+                .when(open, |d| {
+                    d.children(
+                        files
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, file)| file.inline)
+                            .map(|(i, a)| self.attachment(item, a, (index, i), cx)),
+                    )
+                })
+            })
+            .children(
+                files
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, file)| !file.inline)
+                    .map(|(i, a)| self.attachment(item, a, (index, i), cx)),
             )
+    }
+
+    fn rich_message(
+        &self,
+        item: &Item,
+        index: usize,
+        doc: RichDocument,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut content = div().flex().flex_col().gap_3().max_w(px(760.)).children(
+            doc.blocks
+                .into_iter()
+                .enumerate()
+                .map(|(offset, block)| self.rich_block(block, (index, "body", offset), cx)),
+        );
+        if doc.blocked_images > 0 {
+            content = content
+                .child(self.detail(format!("Remote images blocked: {}", doc.blocked_images)));
+        }
+        for (label, blocks) in [("Signature", doc.signature), ("Quoted history", doc.quoted)] {
+            if blocks.is_empty() {
+                continue;
+            }
+            let key = (item.id.clone(), label);
+            let open = self.expanded_sections.contains(&key);
+            content = content.child(
+                div()
+                    .p_2()
+                    .rounded_md()
+                    .bg(rgb(self.colors.sidebar))
+                    .child(
+                        div()
+                            .id((label, index))
+                            .cursor_pointer()
+                            .text_color(rgb(self.colors.blue))
+                            .child(if open {
+                                format!("Hide {label}")
+                            } else {
+                                format!("Show {label}")
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.expanded_sections.remove(&key) {
+                                    this.expanded_sections.insert(key.clone());
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .when(open, |d| {
+                        d.children(blocks.into_iter().enumerate().map(|(offset, block)| {
+                            self.rich_block(block, (index, label, offset), cx)
+                        }))
+                    }),
+            );
+        }
+        content
+    }
+
+    fn rich_block(
+        &self,
+        block: RichBlock,
+        id: (usize, &'static str, usize),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        match block {
+            RichBlock::Heading(text) => div()
+                .text_lg()
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(rtl(&text), |d| d.text_right())
+                .child(text),
+            RichBlock::Paragraph(text) => div()
+                .line_height(px(23.))
+                .when(rtl(&text), |d| d.text_right())
+                .child(text),
+            RichBlock::Link { text, href } => self.document_link(text, &href, id, cx),
+            RichBlock::Table(rows) => {
+                let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+                div()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(self.colors.border))
+                    .children(rows.into_iter().enumerate().map(|(index, mut cells)| {
+                        cells.resize(columns, String::new());
+                        div()
+                            .flex()
+                            .when(index % 2 == 0, |d| d.bg(rgb(self.colors.sidebar)))
+                            .children(cells.into_iter().map(|cell| {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .p_2()
+                                    .text_sm()
+                                    .when(rtl(&cell), |d| d.text_right())
+                                    .child(cell)
+                            }))
+                    }))
+            }
+        }
     }
 
     fn reading_header(&self, row: &Conversation, label: String) -> Div {
@@ -163,27 +350,6 @@ impl Reader {
                     .child(single_line(&row.subject)),
             )
             .child(self.detail(label))
-    }
-
-    pub(super) fn read_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        open: fn(&mut Self, &mut Context<Self>),
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        div()
-            .id(id)
-            .cursor_pointer()
-            .rounded_md()
-            .px_3()
-            .py_2()
-            .bg(rgb(self.colors.blue))
-            .text_color(rgb(self.colors.surface))
-            .text_sm()
-            .child(label)
-            .hover(|s| s.opacity(0.85))
-            .on_click(cx.listener(move |this, _, _, cx| open(this, cx)))
     }
 
     fn preview(&self, row: &Conversation, cx: &mut Context<Self>) -> Div {
@@ -216,6 +382,7 @@ impl Reader {
                     .overflow_y_scroll()
                     .track_scroll(&self.body_scroll)
                     .px_6()
+                    .bg(rgb(self.colors.canvas))
                     .py_5()
                     .flex()
                     .flex_col()

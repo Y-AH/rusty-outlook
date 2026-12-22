@@ -141,10 +141,7 @@ impl Reader {
                 self.colors.border
             }))
             .text_sm()
-            .child(icon(
-                "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
-                self.colors.muted,
-            ))
+            .child(Icon::Search.draw(self.colors.muted))
             .child(
                 div()
                     .flex_1()

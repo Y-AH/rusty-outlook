@@ -4,7 +4,8 @@
 
 Use current stable Rust, Cargo, rustfmt and Clippy. Run commands from the
 repository root. Neither demo needs credentials or a browser. The store
-builds bundled SQLite with a C compiler. Cargo can need
+builds bundled SQLCipher with a C compiler and OpenSSL development headers and
+libraries (`libssl-dev` on Debian/Ubuntu). Cargo can need
 registry access for a fresh dependency cache.
 
 ```bash
@@ -21,6 +22,7 @@ cargo run --locked --offline -- --demo
 | `cargo run --quiet --locked -- --help` | List supported options. |
 | `cargo run --quiet --locked -- --version` | Print the workspace package version. |
 | `cargo run --quiet --locked -- --demo` | Open an in-memory desktop fixture. |
+| `cargo run --quiet --locked -- --demo showcase` | Open synthetic corporate mail and calendar without account access. |
 | `cargo run --locked --no-default-features -- --demo` | Print two synthetic rows and exit. |
 | `cargo run --locked -- --demo-persistent` | Create or reopen the first SQLite demo and display the Inbox. |
 | `cargo run --locked -- --demo-persistent offline` | Read a previously saved synthetic mailbox. |
@@ -69,7 +71,10 @@ Credentials and scoped session cookies are stored in
 `$XDG_DATA_HOME/rusty-outlook/session.vault` (or
 `$HOME/.local/share/rusty-outlook/session.vault`), encrypted with
 ChaCha20-Poly1305 using a 32-byte key held in the Linux Secret Service keyring
-(`oo7`). Real mail remains memory-only and out of SQLite.
+(`oo7`). The bounded live mailbox cache uses its own keyring key and a separate
+SQLCipher database in `$XDG_STATE_HOME/rusty-outlook/mailbox.sqlite3` (or
+`$HOME/.local/state/rusty-outlook/mailbox.sqlite3`). The synthetic demo uses a
+different state directory and never opens the live cache.
 
 Chromium (`/usr/bin/google-chrome`, `/usr/bin/chromium` or
 `/usr/bin/chromium-browser`) is launched **only** for interactive Microsoft

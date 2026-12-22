@@ -2,12 +2,18 @@ mod actions;
 mod calendar;
 mod compose;
 mod files;
-mod instance;
+mod icons;
+pub(super) mod instance;
 mod links;
 mod panes;
 mod reading;
 mod search;
+mod theme;
+mod ui;
+use icons::Icon;
 use panes::{Divider, Panes};
+use theme::{DARK, LIGHT, Palette};
+use ui::avatar;
 
 use signal_hook::consts::{SIGINT, SIGTERM};
 use std::sync::{
@@ -16,12 +22,18 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use std::{cell::Cell, collections::HashMap, process::ExitCode, rc::Rc, time::SystemTime};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    process::ExitCode,
+    rc::Rc,
+    time::SystemTime,
+};
 
 use gpui::{
     App, Bounds, Context, Decorations, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    ScrollHandle, ScrollStrategy, Svg, TitlebarOptions, UniformListScrollHandle, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, rgb, size, svg, uniform_list,
+    ScrollHandle, ScrollStrategy, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px, rgb, size, uniform_list,
 };
 use outlook_core::{Conversation, ConversationId, Folder, FolderId, Item, Mailbox, ReadingText};
 
@@ -31,38 +43,6 @@ use crate::{
 };
 use outlook_web::{Access, State};
 
-#[derive(Clone, Copy)]
-struct Palette {
-    ink: u32,
-    muted: u32,
-    border: u32,
-    blue: u32,
-    wash: u32,
-    sidebar: u32,
-    surface: u32,
-    accent: u32,
-}
-const LIGHT: Palette = Palette {
-    ink: 0x19263b,
-    muted: 0x52647a,
-    border: 0xdfe5ec,
-    blue: 0x175bc2,
-    wash: 0xe6f0ff,
-    sidebar: 0xf5f7fa,
-    surface: 0xffffff,
-    accent: 0x187564,
-};
-const DARK: Palette = Palette {
-    ink: 0xe7edf7,
-    muted: 0xabc0d5,
-    border: 0x354355,
-    blue: 0x8fc0ff,
-    wash: 0x203d61,
-    sidebar: 0x141e2b,
-    surface: 0x1a2534,
-    accent: 0x75dac4,
-};
-
 pub fn run(config: Option<Config>) -> ExitCode {
     if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
         eprintln!(
@@ -71,7 +51,7 @@ pub fn run(config: Option<Config>) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let instance = if config.is_none() {
-        match instance::Instance::claim() {
+        match instance::Instance::claim(true) {
             Ok(Some(primary)) => Some(primary),
             Ok(None) => return ExitCode::SUCCESS,
             Err(_) => None,
@@ -142,6 +122,7 @@ pub fn run(config: Option<Config>) -> ExitCode {
                     calendar: calendar::CalendarState::default(),
                     choosing_destination: false,
                     review_link: None,
+                    expanded_sections: HashSet::new(),
                     auto_page: true,
                     auto_read: false,
                     auto_read_request: None,
@@ -209,6 +190,7 @@ struct Position {
 
 struct Reader {
     review_link: Option<url::Url>,
+    expanded_sections: HashSet<(outlook_core::ItemId, &'static str)>,
     composer: Option<Box<compose::Composer>>,
     calendar: calendar::CalendarState,
     choosing_destination: bool,
@@ -295,6 +277,7 @@ impl Reader {
         }
         self.expanded = false;
         self.review_link = None;
+        self.expanded_sections.clear();
         self.composer = None;
         self.calendar = calendar::CalendarState::default();
         self.choosing_destination = false;
@@ -454,8 +437,8 @@ impl Reader {
         let worker = self.worker.take();
         let cleanup = cx.background_spawn(async move {
             drop(worker);
-            outlook_store::ProtectedCache::clear_system();
-            outlook_web::sign_out()
+            let cache = outlook_store::ProtectedCache::clear_system();
+            outlook_web::sign_out().and(cache.map_err(|_| outlook_web::Error::Profile))
         });
         cx.spawn(async move |this, cx| {
             let result = cleanup.await;
@@ -850,12 +833,12 @@ impl Reader {
                 _ if self.config.is_some() => folder.id.as_str(),
                 _ => "",
             };
-            let path = match icon_role {
-                "inbox" => "M3 13 6 5h12l3 8v6H3z M3 13h5l2 3h4l2-3h5",
-                "sent" => "M3 4 22 12 3 20l2-8z M5 12h17",
-                "archive" => "M3 4h18v4H3z M5 8v12h14V8 M10 12h4",
-                "deleted" => "M4 6h16 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7",
-                _ => "M3 5h7l2 2h9v12H3z",
+            let icon = match icon_role {
+                "inbox" => Icon::Inbox,
+                "sent" => Icon::Sent,
+                "archive" => Icon::Archive,
+                "deleted" => Icon::Deleted,
+                _ => Icon::Folder,
             };
             line()
                 .id(("folder", index))
@@ -877,14 +860,11 @@ impl Reader {
                 .when(!active && self.model.mode.startup_page, |d| {
                     d.text_color(rgb(self.colors.muted))
                 })
-                .child(icon(
-                    path,
-                    if active {
-                        self.colors.blue
-                    } else {
-                        self.colors.muted
-                    },
-                ))
+                .child(icon.draw(if active {
+                    self.colors.blue
+                } else {
+                    self.colors.muted
+                }))
                 .child(div().flex_1().truncate().child(folder_name(folder)))
                 .when_some(folder.unread.filter(|n| *n > 0), |d, count| {
                     d.child(
@@ -948,7 +928,6 @@ impl Reader {
         let unread = row.unread.is_unread_in_folder();
         let selected = selected || (self.search.is_none() && self.batch.contains(&row.id));
 
-        let clip = "M8 12l6-6a3 3 0 0 1 4 4L9 19a4 4 0 0 1-6-6l9-9a6 6 0 0 1 8 8l-8 8";
         div()
             .id(("row", index))
             .cursor_pointer()
@@ -1010,7 +989,7 @@ impl Reader {
                                 )
                             })
                             .when(row.has_attachments, |d| {
-                                d.child(icon(clip, self.colors.muted).size_4().flex_shrink_0())
+                                d.child(Icon::Clip.draw(self.colors.muted).size_4().flex_shrink_0())
                             })
                             .child(
                                 div()
@@ -1443,9 +1422,11 @@ impl Reader {
             .border_color(rgb(self.colors.border))
             .px_5()
             .gap_5()
+            .when(self.compact, |d| d.px_3().gap_2())
             .child(
                 line()
                     .flex_1()
+                    .min_w_0()
                     .h_full()
                     .gap_3()
                     .when(client, |d| {
@@ -1463,11 +1444,13 @@ impl Reader {
                             .rounded_lg()
                             .justify_center()
                             .bg(rgb(0xc94e29))
-                            .child(icon("M3 5h18v14H3z M3 6l9 7 9-7", 0xffffff).size_5()),
+                            .child(Icon::Mail.draw(0xffffff).size_5()),
                     )
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Rusty Outlook"),
@@ -1477,10 +1460,7 @@ impl Reader {
                             .gap_2()
                             .text_sm()
                             .text_color(rgb(self.colors.muted))
-                            .child(icon(
-                                "M12 3 4 6v6q0 5 8 9 8-4 8-9V6z M8 12l3 3 5-6",
-                                self.colors.accent,
-                            ))
+                            .child(Icon::Shield.draw(self.colors.accent))
                             .when(!self.compact, |d| d.child("Remote content blocked")),
                     ),
             )
@@ -1562,7 +1542,7 @@ impl Reader {
                         .justify_center()
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(hover)))
-                        .child(icon("M6 17h12", self.colors.ink))
+                        .child(Icon::Minimize.draw(self.colors.ink))
                         .on_click(|_, window, _| window.minimize_window()),
                 )
                 .child(
@@ -1574,7 +1554,7 @@ impl Reader {
                         .justify_center()
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(hover)))
-                        .child(icon("M6 6l12 12 M6 18 18 6", self.colors.ink))
+                        .child(Icon::Close.draw(self.colors.ink))
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this.allow_close(cx) {
                                 window.remove_window();
@@ -1679,38 +1659,6 @@ impl Reader {
             .child(label)
     }
 }
-fn icon(path: &'static str, color: u32) -> Svg {
-    let data = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
-    );
-    svg()
-        .data(data.as_bytes())
-        .size(px(18.))
-        .text_color(rgb(color))
-}
-
-fn avatar(sender: &str) -> Div {
-    let initials = sender
-        .split_whitespace()
-        .filter_map(|s| s.chars().next())
-        .take(2)
-        .collect::<String>();
-    let (bg, fg) = if sender == "You" {
-        (0xd9f3ec, 0x16604f)
-    } else {
-        (0xe5e7ff, 0x45458b)
-    };
-    line()
-        .size_10()
-        .rounded_full()
-        .justify_center()
-        .bg(rgb(bg))
-        .text_color(rgb(fg))
-        .text_sm()
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(initials)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

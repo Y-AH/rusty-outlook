@@ -105,7 +105,11 @@ impl Reader {
                 self.calendar.status = None;
             }
             CalendarResult::Responded => {
-                self.calendar.status = Some("Response sent");
+                self.calendar.status = Some(if self.config.is_some() {
+                    "Demo response recorded"
+                } else {
+                    "Response sent"
+                });
                 self.load_calendar(cx);
                 return;
             }
@@ -511,7 +515,7 @@ impl Reader {
                                                         CalendarCommand::Respond {
                                                             event: id.clone(),
                                                             rsvp,
-                                                            notify: true,
+                                                            notify: this.config.is_none(),
                                                         },
                                                     )),
                                                     cx,
@@ -519,12 +523,13 @@ impl Reader {
                                             }))
                                     }),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(colors.muted))
-                                    .child("Responding notifies the organizer"),
-                            ),
+                            .child(div().text_xs().text_color(rgb(colors.muted)).child(
+                                if self.config.is_some() {
+                                    "Demo · no notification"
+                                } else {
+                                    "Responding notifies the organizer"
+                                },
+                            )),
                     )
                 })
                 .when(!ev.preview.trim().is_empty(), |d| {

@@ -119,6 +119,335 @@ pub fn mailbox(second: bool) -> Mailbox {
     mail
 }
 
+pub fn populate_showcase(mail: &mut Mailbox) {
+    use outlook_core::{Attachment, Recipient};
+
+    let id = "showcase".parse().unwrap();
+    let mut rows = mail.active_folder().unwrap().rows().to_vec();
+    let mut summary = row(
+        "showcase",
+        "نور حمد · Noor Hamad",
+        "Facilities briefing · إحاطة الفريق",
+        (12, 15),
+        (1, 1),
+        "Please review the room allocations for next week.",
+    );
+    summary.has_attachments = true;
+    rows.insert(0, summary);
+    rows.insert(
+        1,
+        row(
+            "showcase-invite",
+            "Noor Hamad",
+            "Invitation: Facilities review",
+            (13, 0),
+            (0, 0),
+            "Review the room allocations in Atlas.",
+        ),
+    );
+    mail.replace_page(rows, None);
+    mail.merge_folder(FolderUpdate {
+        id: "inbox".parse().unwrap(),
+        name: None,
+        parent: Change::Omitted,
+        unread: Some(4),
+    });
+    for (folder, name) in [
+        ("sync-issues", "Sync Issues"),
+        ("conversation-history", "Conversation History"),
+    ] {
+        mail.merge_folder(FolderUpdate {
+            id: folder.parse().unwrap(),
+            name: Some(name.into()),
+            parent: Change::Omitted,
+            unread: Some(0),
+        });
+    }
+    let mut briefing = message(
+        "briefing",
+        "inbox",
+        "نور حمد · Noor Hamad",
+        "Please review the room allocations.",
+    );
+    briefing.unique_body = Change::Set(Body::Html(
+        r#"<h2>Facilities briefing</h2>
+           <p>Please review the room allocations before Friday.</p>
+           <table><tr><th>Team</th><th>Room</th><th>Time</th></tr>
+           <tr><td>Operations</td><td>Atlas</td><td>10:00</td></tr>
+           <tr><td>التصميم</td><td>Studio B</td><td>14:30</td></tr></table>
+           <p>يرجى إبلاغ الفريق بأي تغييرات قبل يوم الجمعة.</p>
+           <p><a href="https://nam01.safelinks.protection.outlook.com/?url=https%3A%2F%2Ffacilities.example.invalid%2Frooms">Review room allocations</a></p>
+           <p><img src="cid:floor-plan" alt="Floor plan"><img src="https://tracking.example.invalid/pixel"></p>
+           <div class="signature"><p>Noor Hamad · Facilities</p><p>Internal planning only.</p></div>
+           <blockquote>Earlier thread: the first room allocations were provisional.</blockquote>"#.into(),
+    ));
+    briefing.normalized_body = Change::Set(Body::Text(
+        "Facilities briefing. Please review the room allocations before Friday.".into(),
+    ));
+    briefing.details.to = Some(vec![Recipient {
+        name: Some("Facilities team".into()),
+        address: None,
+    }]);
+    briefing.details.attachments = Some(
+        [
+            ("room-allocations.pdf", "application/pdf", 93_800),
+            (
+                "seating-plan.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                24_000,
+            ),
+        ]
+        .into_iter()
+        .map(|(name, kind, size)| Attachment {
+            id: None,
+            name: name.into(),
+            content_type: Some(kind.into()),
+            size: Some(size),
+            inline: false,
+        })
+        .chain((0..20).map(|index| Attachment {
+            id: None,
+            name: format!("diagram-{index}.png"),
+            content_type: Some("image/png".into()),
+            size: Some(12_000),
+            inline: true,
+        }))
+        .collect(),
+    );
+    let thread = mail.thread_mut(id);
+    thread.merge([
+        Ok(briefing),
+        Ok(message(
+            "room-change",
+            "sent",
+            "Alex",
+            "Studio B is available for the design review.",
+        )),
+        Ok(message(
+            "availability",
+            "studio",
+            "Sam Rivera",
+            "Operations can move to Atlas.",
+        )),
+        Ok(message(
+            "notes",
+            "archive",
+            "Maya",
+            "The previous room plan is filed in Archive.",
+        )),
+        Ok(message(
+            "confirmation",
+            "sent",
+            "Alex",
+            "The revised timetable is on the shared calendar.",
+        )),
+        Ok(message(
+            "original",
+            "studio",
+            "نور حمد",
+            "مسودة جدول الأسبوع المقبل.",
+        )),
+    ]);
+    mail.thread_mut("showcase-invite".parse().unwrap())
+        .merge([Ok(message(
+            "facilities-invitation",
+            "inbox",
+            "Noor Hamad",
+            "Please join the Facilities review in Atlas to go over the room allocations.",
+        ))]);
+}
+
+#[cfg(test)]
+#[test]
+fn showcase_has_a_multifolder_rich_thread_without_changing_the_base_demo() {
+    let mut mail = mailbox(false);
+    let id = "showcase".parse().unwrap();
+    assert!(mail.thread(&id).is_none());
+    populate_showcase(&mut mail);
+    let items = mail.thread(&id).unwrap().items();
+    assert_eq!(items.len(), 6);
+    assert!(
+        items
+            .iter()
+            .any(|item| item.folder.as_ref().is_some_and(|id| id.as_str() == "sent"))
+    );
+    let rich = items
+        .iter()
+        .find(|item| matches!(item.unique_body(), Some(Body::Html(_))))
+        .unwrap();
+    let files = rich.details.attachments.as_ref().unwrap();
+    assert_eq!(files.iter().filter(|file| file.inline).count(), 20);
+    assert_eq!(files.iter().filter(|file| !file.inline).count(), 2);
+}
+
+#[cfg(feature = "desktop")]
+pub struct ShowcaseCalendar {
+    folder: outlook_core::calendar::CalendarFolder,
+    events: Vec<outlook_core::calendar::CalendarEvent>,
+    next_id: usize,
+}
+
+#[cfg(feature = "desktop")]
+impl ShowcaseCalendar {
+    pub fn new(today: jiff::civil::Date) -> Self {
+        use outlook_core::calendar::{CalendarEvent, CalendarFolder, EventResponse};
+        let tomorrow = today
+            .checked_add(jiff::Span::new().days(1))
+            .unwrap_or(today);
+        let next_week = today
+            .checked_add(jiff::Span::new().days(7))
+            .unwrap_or(today);
+        let following_day = next_week
+            .checked_add(jiff::Span::new().days(1))
+            .unwrap_or(next_week);
+        let folder = CalendarFolder {
+            id: "demo-cal".parse().unwrap(),
+            name: "Calendar".into(),
+        };
+        let meeting = CalendarEvent {
+            id: "facilities-review".parse().unwrap(),
+            folder_id: folder.id.clone(),
+            subject: "Facilities review · مراجعة المرافق".into(),
+            start: format!("{tomorrow}T10:00:00Z"),
+            end: format!("{tomorrow}T10:45:00Z"),
+            all_day: false,
+            cancelled: false,
+            is_meeting: true,
+            is_organizer: false,
+            response: EventResponse::NoResponseReceived,
+            location: Some("Atlas".into()),
+            organizer: Some("Noor Hamad".into()),
+            preview: "Review the room allocations.".into(),
+        };
+        let all_day = CalendarEvent {
+            id: "office-move".parse().unwrap(),
+            folder_id: folder.id.clone(),
+            subject: "Office move".into(),
+            start: format!("{next_week}T00:00:00Z"),
+            end: format!("{following_day}T00:00:00Z"),
+            all_day: true,
+            cancelled: false,
+            is_meeting: false,
+            is_organizer: true,
+            response: EventResponse::Organizer,
+            location: None,
+            organizer: None,
+            preview: String::new(),
+        };
+        Self {
+            folder,
+            events: vec![meeting, all_day],
+            next_id: 0,
+        }
+    }
+
+    pub fn apply(
+        &mut self,
+        command: &outlook_web::CalendarCommand,
+    ) -> Option<outlook_web::CalendarResult> {
+        use outlook_core::calendar::{CalendarEvent, EventResponse, Rsvp};
+        use outlook_web::{CalendarCommand, CalendarResult};
+        match command {
+            CalendarCommand::LoadRange { start, end } => {
+                let start: jiff::civil::DateTime = start.parse().ok()?;
+                let end: jiff::civil::DateTime = end.parse().ok()?;
+                let mut events: Vec<_> = self
+                    .events
+                    .iter()
+                    .filter(|event| {
+                        let first = event
+                            .start
+                            .trim_end_matches('Z')
+                            .parse::<jiff::civil::DateTime>();
+                        let last = event
+                            .end
+                            .trim_end_matches('Z')
+                            .parse::<jiff::civil::DateTime>();
+                        first.is_ok_and(|first| first < end) && last.is_ok_and(|last| last > start)
+                    })
+                    .cloned()
+                    .collect();
+                events.sort_by(|a, b| a.start.cmp(&b.start));
+                Some(CalendarResult::Loaded {
+                    folders: vec![self.folder.clone()],
+                    events,
+                })
+            }
+            CalendarCommand::Respond { event, rsvp, .. } => {
+                let event = self.events.iter_mut().find(|candidate| {
+                    candidate.id == *event
+                        && candidate.is_meeting
+                        && !candidate.is_organizer
+                        && !candidate.cancelled
+                })?;
+                event.response = match rsvp {
+                    Rsvp::Accept => EventResponse::Accept,
+                    Rsvp::Tentative => EventResponse::Tentative,
+                    Rsvp::Decline => EventResponse::Decline,
+                };
+                Some(CalendarResult::Responded)
+            }
+            CalendarCommand::Create(event)
+                if event.folder_id == self.folder.id && event.valid() =>
+            {
+                let start: jiff::civil::DateTime = event.start.parse().ok()?;
+                let end: jiff::civil::DateTime = event.end.parse().ok()?;
+                if start >= end {
+                    return None;
+                }
+                let id: outlook_core::ItemId =
+                    format!("showcase-created-{}", self.next_id).parse().ok()?;
+                self.next_id += 1;
+                self.events.push(CalendarEvent {
+                    id: id.clone(),
+                    folder_id: event.folder_id.clone(),
+                    subject: event.subject.clone(),
+                    start: event.start.clone(),
+                    end: event.end.clone(),
+                    all_day: false,
+                    cancelled: false,
+                    is_meeting: false,
+                    is_organizer: true,
+                    response: EventResponse::Organizer,
+                    location: Some(event.location.clone()),
+                    organizer: None,
+                    preview: event.body.clone(),
+                });
+                Some(CalendarResult::Created(id))
+            }
+            CalendarCommand::Create(_) => None,
+        }
+    }
+}
+
+#[cfg(all(test, feature = "desktop"))]
+#[test]
+fn showcase_calendar_filters_ranges_and_reconciles_responses() {
+    use outlook_core::calendar::{EventResponse, Rsvp};
+    use outlook_web::{CalendarCommand, CalendarResult};
+    let mut calendar = ShowcaseCalendar::new("2026-12-21".parse().unwrap());
+    let range = CalendarCommand::LoadRange {
+        start: "2026-12-21T00:00:00.000".into(),
+        end: "2026-12-24T00:00:00.000".into(),
+    };
+    let Some(CalendarResult::Loaded { events, .. }) = calendar.apply(&range) else {
+        panic!("range should load")
+    };
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        calendar.apply(&CalendarCommand::Respond {
+            event: events[0].id.clone(),
+            rsvp: Rsvp::Accept,
+            notify: true,
+        }),
+        Some(CalendarResult::Responded)
+    ));
+    let Some(CalendarResult::Loaded { events, .. }) = calendar.apply(&range) else {
+        panic!("range should reload")
+    };
+    assert_eq!(events[0].response, EventResponse::Accept);
+}
+
 /// Match the browser snapshot. No thread, other folder rows or continuation.
 #[cfg(feature = "desktop")]
 pub fn startup(full: &Mailbox, limit: usize) -> Mailbox {
