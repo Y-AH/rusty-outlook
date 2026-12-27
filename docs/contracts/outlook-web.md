@@ -49,6 +49,15 @@ earlier text and skip body repair. The [fixtures](../../crates/web/src/tests.rs)
 exercise this exclusion, a one-item retry and sparse node updates. These
 signals are defensive checks. Coverage of actual protection formats is open.
 
+The [MCP watcher](mcp.md#inbox-events) reuses `FindConversation` and a full
+`GetConversationItems` read. It inspects delivery metadata without body
+repair and rechecks the mailbox and distinguished Inbox before publishing.
+Require the Inbox as parent, an item ID and a parseable `DateTimeReceived`.
+Skip drafts, protected items and other message types. Missing parent or
+time and incomplete node counts signal a possible gap. Synthetic fixtures
+exercise this projection. Live field availability, timestamps and polling
+limits remain unverified.
+
 Use the external directory tenant and user GUIDs as the account key and
 `MailboxGuid` as the mailbox key. Reject missing, shadow or explicit logons and
 different logon and mailbox email addresses. Recheck startup identity before

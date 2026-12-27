@@ -11,6 +11,8 @@ pub enum Scenario {
     Interrupted,
     Showcase,
     #[cfg(feature = "desktop")]
+    Mcp,
+    #[cfg(feature = "desktop")]
     Slow,
     #[cfg(feature = "desktop")]
     Network,
@@ -42,6 +44,8 @@ impl Config {
             "offline" => Scenario::Offline,
             "interrupted" => Scenario::Interrupted,
             "showcase" if !persistent => Scenario::Showcase,
+            #[cfg(feature = "desktop")]
+            "mcp" if !persistent => Scenario::Mcp,
             #[cfg(feature = "desktop")]
             "slow" => Scenario::Slow,
             #[cfg(feature = "desktop")]

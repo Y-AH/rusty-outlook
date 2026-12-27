@@ -8,6 +8,7 @@ mod links;
 mod panes;
 mod reading;
 mod search;
+mod settings;
 mod theme;
 mod ui;
 use icons::Icon;
@@ -131,6 +132,7 @@ pub fn run(config: Option<Config>) -> ExitCode {
                     panes: Panes::default(),
                     move_menu: None,
                     account_menu: false,
+                    mcp: settings::Mcp::default(),
                     expanded: false,
                     compact: false,
                     drawer: false,
@@ -202,6 +204,7 @@ struct Reader {
     panes: Panes,
     move_menu: Option<actions::MoveMenu>,
     account_menu: bool,
+    mcp: settings::Mcp,
     expanded: bool,
     colors: Palette,
     compact: bool,
@@ -284,6 +287,7 @@ impl Reader {
         self.auto_read = false;
         self.auto_read_request = None;
         self.move_menu = None;
+        self.mcp = settings::Mcp::default();
         self.worker = None;
         self.account_menu = false;
         self.auto_page = true;
@@ -342,6 +346,9 @@ impl Reader {
                         }
                         reader.model.apply(generation, update);
                         if reader.model.mail.is_some() {
+                            if first && reader.config.is_none() {
+                                reader.change_mcp(crate::mcp::auth::Action::Restore, cx);
+                            }
                             reader.update_search();
                             if writing && reader.model.pending.is_none() {
                                 reader.batch.clear();
@@ -381,6 +388,7 @@ impl Reader {
                                 reader.move_menu = None;
                             }
                         } else {
+                            reader.mcp = settings::Mcp::default();
                             reader.review_link = None;
                             if sending {reader.model.status="Delivery uncertain. Check Sent Items before sending again.";}
                             reader.composer = None;
@@ -421,6 +429,7 @@ impl Reader {
         self.account_menu = false;
         self.confirm_sign_out = false;
         self.signing_out = true;
+        self.mcp = settings::Mcp::default();
         self.model.reset(State::SignedOut);
         self.selected = None;
         self.positions.clear();
@@ -438,7 +447,10 @@ impl Reader {
         let cleanup = cx.background_spawn(async move {
             drop(worker);
             let cache = outlook_store::ProtectedCache::clear_system();
-            outlook_web::sign_out().and(cache.map_err(|_| outlook_web::Error::Profile))
+            let mcp = crate::mcp::auth::forget();
+            outlook_web::sign_out()
+                .and(cache.map_err(|_| outlook_web::Error::Profile))
+                .and(mcp.map_err(|_| outlook_web::Error::Profile))
         });
         cx.spawn(async move |this, cx| {
             let result = cleanup.await;
@@ -1214,18 +1226,23 @@ impl Render for Reader {
                                 )
                             },
                         )
-                        .child(
-                            line()
-                                .id("sign-out")
-                                .cursor_pointer()
-                                .text_color(rgb(self.colors.blue))
-                                .child("Sign out locally…")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.confirm_sign_out = true;
-                                    cx.notify();
-                                })),
-                        ),
+                        .when(self.config.is_none(), |d| {
+                            d.child(
+                                line()
+                                    .id("sign-out")
+                                    .cursor_pointer()
+                                    .text_color(rgb(self.colors.blue))
+                                    .child("Sign out locally…")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_sign_out = true;
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
                 )
+                .when(self.model.mail.is_some(), |d| {
+                    d.child(self.mcp_settings(cx))
+                })
             })
             .when(self.composing(), |d| d.child(self.composition(cx)))
             .when(
@@ -1387,8 +1404,7 @@ impl Render for Reader {
                         )
                     })
                     .when(
-                        self.config.is_none()
-                            && !self.composing()
+                        !self.composing()
                             && self.model.state.is_some_and(|s| {
                                 !matches!(s, State::SignedOut | State::AwaitingInteraction)
                             }),
@@ -1400,9 +1416,7 @@ impl Render for Reader {
                                     .text_color(rgb(self.colors.blue))
                                     .child("Account")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.confirm_sign_out = false;
-                                        this.account_menu = !this.account_menu;
-                                        cx.notify();
+                                        this.toggle_account_menu(cx);
                                     })),
                             )
                         },

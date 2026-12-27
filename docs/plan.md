@@ -14,6 +14,7 @@ lists decisions that could change the plan.
 | Area | Responsibility | Dependency boundary |
 |---|---|---|
 | `crates/app` | Launch, GPUI views, keyboard focus, selection and account status | Reads view models and issues user commands. |
+| Embedded MCP | Account-bound local reads and Inbox events | Shares the serial worker. Has no write commands or Outlook credentials. |
 | `crates/core` | Typed IDs, merge rules, provider-independent pages and thread outcomes | Pure domain logic. |
 | Browser session | Interactive login, lifecycle, session expiry and sign-out | Owns a dedicated profile. Returns account and session state. |
 | Outlook Web adapter | Folder, list, thread, item and calendar operations | Maps wire responses and per-item failures into domain values. |
@@ -161,3 +162,15 @@ including the managed browser.
 **Exit check.** Install and launch on a clean test desktop. Exercise offline
 startup, suspend/resume, a second launch, sign-out and a version upgrade.
 Record measurements and verify notification deduplication before release.
+
+## Embedded MCP milestone
+
+Follow [ADR 0021](adr/0021-embedded-mail-mcp.md) and the [MCP contract](contracts/mcp.md).
+
+1. Verify discovery, an authenticated HTTP read and a synthetic push stream with OpenCode.
+2. Exercise the Settings toggle, restart, account replacement, rotation, port conflict and shutdown.
+3. Verify six tools against synthetic live and cached data, preserving UI selection and unread state.
+4. Baseline an Inbox, add two replies to one thread and a new conversation. Expect three arrivals even from another view. Exclude read changes, old moves and repeats.
+5. Check concurrent watches, cancellation, heartbeats, bounded recovery and explicit gaps.
+6. Drive a local OpenCode event automation that reads the synthetic message.
+7. Run workspace verification and both demos. Record evidence and remaining live gaps in the tracker.

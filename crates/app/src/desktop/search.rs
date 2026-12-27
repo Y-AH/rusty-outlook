@@ -14,36 +14,11 @@ fn matches(mail: &Mailbox, query: &str) -> Vec<usize> {
         return Vec::new();
     };
     let needle = query.trim().to_lowercase();
-    let contains = |value: &str| value.to_lowercase().contains(&needle);
     folder
         .rows()
         .iter()
         .enumerate()
-        .filter_map(|(index, row)| {
-            (needle.is_empty()
-                || contains(&row.sender)
-                || contains(&row.subject)
-                || contains(&row.preview)
-                || mail.thread(&row.id).is_some_and(|thread| {
-                    thread.items().iter().any(|item| {
-                        item.sender.as_deref().is_some_and(contains)
-                            || item.details.from.as_deref().is_some_and(contains)
-                            || item
-                                .details
-                                .attachments
-                                .iter()
-                                .flatten()
-                                .any(|file| contains(&file.name))
-                            || match item.reading_text() {
-                                ReadingText::Unique(s)
-                                | ReadingText::Normalized(s)
-                                | ReadingText::Preview(s) => contains(s),
-                                ReadingText::Unavailable => false,
-                            }
-                    })
-                }))
-            .then_some(index)
-        })
+        .filter_map(|(index, row)| mail.matches_search(row, &needle, "").then_some(index))
         .collect()
 }
 

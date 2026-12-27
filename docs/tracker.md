@@ -233,3 +233,22 @@ snapshot and offset. See the [runbook](operations/runbook.md#exercise-synthetic-
 
 Verify background refresh, folder changes, expiry and restart with the
 account owner. Use only approved disposable messages for mutations.
+
+## Embedded MCP goal — 2026-12-27
+
+The [seven milestones](plan.md#embedded-mcp-milestone) passed local synthetic
+verification in the working tree based on `7313093`. See the
+[contract](contracts/mcp.md) and [reproduction steps](operations/mcp.md).
+
+| Check | Evidence |
+|---|---|
+| Desktop lifecycle | In isolated X11, confirmed off by default, loopback binding, occupied port handling, copy controls, rotation, disable, demo identity switch and shutdown. The old token returned 401. A disposable Secret Service verified restoration, pause, re-enable, rotation, identity mismatch and deletion. |
+| Tools | OpenCode 2.6.7 discovered and called all six tools against synthetic mail. Worker tests covered overlap, limited reads, cached results, invalid IDs and preservation of selection and unread state. |
+| Inbox | With Archive selected, the watcher test observed exactly two replies to one thread and one item in another. Old deliveries, read changes and repeats produced no extra events. Adapter fixtures covered unsupported and protected items, other folders, incomplete data and identity checks. |
+| Transport | Local tests covered authentication, header validation, request limits, concurrent subscriptions, heartbeats, cancellation, revocation, resume, expiry and gaps. |
+| Automation | Two isolated OpenCode event automations each fired once, including one with Archive selected. Each used the event item ID to call `mail_read` and verified the demo reply. A local scripted model supplied Code Mode calls. The client, MCP server and automation engine ran normally. |
+| Workspace | Diff and formatting checks, both Clippy configurations, 145 workspace tests and both demos passed. The two ignored tests passed separately with disposable Chromium and Secret Service environments. |
+
+Live delivery, actual service fields and throttling, suspend and resume,
+and a desktop restart with a real mailbox remain unverified. No live mail,
+installed client configuration, deployment or release was involved.

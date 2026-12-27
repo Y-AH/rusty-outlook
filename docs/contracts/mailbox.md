@@ -111,6 +111,15 @@ request bytes. Check membership in the fresh item first. A native picker
 chooses the destination. Publish a private file without replacing an
 existing path. Never open it automatically.
 
+## Read-only clients
+
+[MCP reads](mcp.md) use the serial mailbox worker. Client pagination is
+independent of the selected folder and conversation. Reading an item,
+searching or resolving an arrival cannot trigger automatic marking or a
+receipt. A flagged protected row or item reference suppresses the row
+preview before it reaches the reader and search. Watch the distinguished
+Inbox by item ID and delivery time, including replies in a known thread.
+
 ## Move a conversation
 
 Only the selected folder's copies participate. Offer named regular mail

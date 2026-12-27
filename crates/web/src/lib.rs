@@ -273,6 +273,23 @@ impl<T: Transport> Service<T> {
         self.checked_startup().map(drop)
     }
 
+    fn deliveries(
+        &mut self,
+        id: &ConversationId,
+        inbox: &FolderId,
+    ) -> Result<outlook_core::arrivals::Deliveries> {
+        if self.capabilities.lists != Access::Verified {
+            return Err(Error::ReadUnavailable);
+        }
+        let data = self.optional(Read::Thread(id, None))?;
+        let deliveries = wire::deliveries(&data, id, inbox)?;
+        if self.checked_startup()?.inbox != *inbox {
+            return Err(Error::Identity);
+        }
+        self.capabilities.threads = Access::Verified;
+        Ok(deliveries)
+    }
+
     // Only a first HTTP 401 can rule out an optional read without invalidating
     // an established capability. Recheck identity before keeping any mail.
     fn optional(&mut self, read: Read<'_>) -> Result<Value> {
@@ -555,6 +572,16 @@ impl Session {
 
     pub fn folders(&mut self) -> Result<Vec<FolderUpdate>> {
         self.service.folders()
+    }
+
+    /// No body repair or thread checkpoint. A watch needs all recent item
+    /// identities, including replies delivered between consecutive scans.
+    pub fn deliveries(
+        &mut self,
+        id: &ConversationId,
+        inbox: &FolderId,
+    ) -> Result<outlook_core::arrivals::Deliveries> {
+        self.service.deliveries(id, inbox)
     }
 
     pub fn thread(

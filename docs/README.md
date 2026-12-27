@@ -21,6 +21,7 @@ describes contribution and verification boundaries.
 - [Implementation plan](plan.md) defines the milestones and acceptance checks.
 - [Roadmap](ROADMAP.md) defines the active milestones for the UI/UX redesign, cross-platform support and automated releases.
 - [Tracker](tracker.md) records status, evidence and outstanding work.
+- [Desktop and MCP architecture](architecture.md) shows how local clients reach the mailbox.
 - [Capture plan](research/capture-plan.md) describes what can still be learned
   offline and when a targeted capture would help.
 
@@ -46,13 +47,16 @@ describes contribution and verification boundaries.
 - [ADR 0018 — Encrypt live mailbox snapshots for offline access](adr/0018-protected-mailbox-cache.md)
 - [ADR 0019 — Render structured synthetic mail with native controls](adr/0019-inert-rich-mail-showcase.md)
 - [ADR 0020 — Store the active mailbox cache in SQLCipher](adr/0020-sqlcipher-mailbox-cache.md)
+- [ADR 0021 — Embedded read-only MCP](adr/0021-embedded-mail-mcp.md)
 
 ## Contracts
 
 - [Outlook Web operations and evidence](contracts/outlook-web.md)
 - [Mailbox behavior and test cases](contracts/mailbox.md)
+- [MCP tools and Inbox events](contracts/mcp.md)
 
 ## Operations
 
 - [Local development and configuration](operations/development-and-config.md)
 - [Runbook](operations/runbook.md)
+- [Connect OpenCode and troubleshoot](operations/mcp.md)

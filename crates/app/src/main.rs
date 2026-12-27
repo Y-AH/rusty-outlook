@@ -3,6 +3,8 @@ mod demo;
 mod desktop;
 #[cfg(feature = "desktop")]
 mod live;
+#[cfg(feature = "desktop")]
+mod mcp;
 mod synthetic;
 
 use std::env;
@@ -14,6 +16,7 @@ const USAGE: &str = "Usage: rusty-outlook [option]
 
   --demo                   Open a synthetic inbox in memory.
   --demo showcase          Open the synthetic work-mail showcase.
+  --demo mcp               Exercise Inbox events in the desktop demo.
   --demo-persistent        Use synthetic SQLite storage.
   --forget-demo [switch]   Clear one synthetic account with the reader closed.
   --sign-out               Forget the managed Chromium profile.
@@ -90,7 +93,8 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             };
             let cache = outlook_store::ProtectedCache::clear_system();
-            if outlook_web::sign_out().is_err() || cache.is_err() {
+            let mcp = mcp::auth::forget();
+            if outlook_web::sign_out().is_err() || cache.is_err() || mcp.is_err() {
                 eprintln!("Could not clear all local sign-in or mailbox data.");
                 return ExitCode::FAILURE;
             }

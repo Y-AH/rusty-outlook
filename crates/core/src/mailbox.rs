@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use crate::{AccountId, Change, ConversationId, FolderId, MailboxId, Thread, UnreadCounts};
+use crate::{
+    AccountId, Change, ConversationId, FolderId, MailboxId, ReadingText, Thread, UnreadCounts,
+};
 
 #[derive(Debug, Clone)]
 pub struct FolderUpdate {
@@ -325,6 +327,42 @@ impl Mailbox {
 
     pub fn thread(&self, id: &ConversationId) -> Option<&Thread> {
         self.threads.get(id).map(Arc::as_ref)
+    }
+
+    /// Local conversation search across a folder summary and its retained
+    /// messages. Normalize the needles to lowercase once before scanning rows.
+    pub fn matches_search(&self, row: &Conversation, query: &str, from: &str) -> bool {
+        let items = self.thread(&row.id).map(Thread::items).unwrap_or_default();
+        let sender = |needle: &str| {
+            row.sender.to_lowercase().contains(needle)
+                || items.iter().any(|item| {
+                    [&item.sender, &item.details.from]
+                        .into_iter()
+                        .flatten()
+                        .any(|s| s.to_lowercase().contains(needle))
+                })
+        };
+        if !from.is_empty() && !sender(from) {
+            return false;
+        }
+        let contains = |s: &str| s.to_lowercase().contains(query);
+        query.is_empty()
+            || sender(query)
+            || contains(&row.subject)
+            || contains(&row.preview)
+            || items.iter().any(|item| {
+                item.details
+                    .attachments
+                    .iter()
+                    .flatten()
+                    .any(|a| contains(&a.name))
+                    || match item.reading_text() {
+                        ReadingText::Unique(s)
+                        | ReadingText::Normalized(s)
+                        | ReadingText::Preview(s) => contains(s),
+                        ReadingText::Unavailable => false,
+                    }
+            })
     }
 
     pub fn thread_mut(&mut self, id: ConversationId) -> &mut Thread {

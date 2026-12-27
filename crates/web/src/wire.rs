@@ -426,6 +426,10 @@ fn sender(v: &Value) -> Option<String> {
 }
 
 fn row(v: &Value) -> Result<Conversation> {
+    let hide_preview = protected(v)
+        || v["ItemIds"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(protected));
     Ok(Conversation {
         id: id(&v["ConversationId"])?,
         subject: v["ConversationTopic"]
@@ -439,7 +443,11 @@ fn row(v: &Value) -> Result<Conversation> {
             .parse::<Timestamp>()
             .map_err(|_| Error::Protocol)?
             .into(),
-        preview: v["Preview"].as_str().unwrap_or_default().into(),
+        preview: if hide_preview {
+            String::new()
+        } else {
+            v["Preview"].as_str().unwrap_or_default().into()
+        },
         unread: UnreadCounts {
             in_folder: count(&v["UnreadCount"])?,
             global: count(&v["GlobalUnreadCount"])?,
@@ -515,15 +523,83 @@ fn text(v: &Value) -> Change<Body> {
     }
 }
 
+fn conversation<'a>(data: &'a Value, requested: &ConversationId) -> Result<&'a Value> {
+    let conversation = &single(data)?["Conversation"];
+    if id::<ConversationId>(&conversation["ConversationId"])? != *requested {
+        return Err(Error::Identity);
+    }
+    Ok(conversation)
+}
+
+/// Read only delivery metadata from an ordinary, full GetConversationItems
+/// response. Body truncation has no bearing on delivery completeness.
+pub(super) fn deliveries(
+    data: &Value,
+    requested: &ConversationId,
+    inbox: &FolderId,
+) -> Result<outlook_core::arrivals::Deliveries> {
+    use outlook_core::arrivals::{Deliveries, Delivery};
+    let conversation = conversation(data, requested)?;
+    let nodes = array(&conversation["ConversationNodes"])?;
+    let total = &conversation["TotalConversationNodesCount"];
+    let mut result = Deliveries {
+        incomplete: !total.is_null() && count(total)? as usize > nodes.len(),
+        ..Default::default()
+    };
+    for node in nodes {
+        if !node.is_object() {
+            return Err(Error::Protocol);
+        }
+        if node["Items"].is_null() {
+            continue;
+        }
+        for item in array(&node["Items"])? {
+            if !item["ConversationId"].is_null()
+                && id::<ConversationId>(&item["ConversationId"])? != *requested
+            {
+                return Err(Error::Identity);
+            }
+            if required(&item["__type"])? != "Message:#Exchange"
+                || protected(item)
+                || item["IsDraft"] == true
+            {
+                continue;
+            }
+            if item["ParentFolderId"].is_null() {
+                result.incomplete = true;
+                continue;
+            }
+            if id::<FolderId>(&item["ParentFolderId"])? != *inbox {
+                continue;
+            }
+            let Some(received) = item["DateTimeReceived"]
+                .as_str()
+                .and_then(|v| v.parse::<Timestamp>().ok())
+            else {
+                result.incomplete = true;
+                continue;
+            };
+            result.items.push(Delivery {
+                item: id(&item["ItemId"])?,
+                received: received.into(),
+                has_attachments: item["HasAttachments"].as_bool().or_else(|| {
+                    item["Attachments"]
+                        .as_array()
+                        .map(|files| !files.is_empty())
+                }),
+            });
+        }
+    }
+    result.items.sort_by_key(|item| item.received);
+    Ok(result)
+}
+
 pub(super) fn thread(
     data: &Value,
     requested: &ConversationId,
     known: &[outlook_core::ConversationNode],
 ) -> Result<Messages> {
-    let conversation = &single(data)?["Conversation"];
-    if id::<ConversationId>(&conversation["ConversationId"])? != *requested {
-        return Err(Error::Identity);
-    }
+    let conversation = conversation(data, requested)?;
     let nodes = array(&conversation["ConversationNodes"])?;
     let mut messages = Messages {
         sync_state: conversation
@@ -785,4 +861,76 @@ pub(super) fn check_target(
         return Err(Error::Checkpoint);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod arrival_tests {
+    use super::*;
+    use crate::{
+        Service, Transport,
+        tests::{page, single, startup},
+    };
+
+    #[test]
+    fn arrivals_verify_inbox_and_skip_other_folders_protection_and_body_repair() {
+        struct Fake(std::vec::IntoIter<(&'static str, Value)>);
+        impl Transport for Fake {
+            fn read(&mut self, read: Read<'_>) -> Result<Value> {
+                let (expected, response) = self.0.next().unwrap();
+                assert_eq!(read.request()["action"], expected);
+                Ok(response)
+            }
+        }
+        let message = |id: &str, folder: &str| {
+            json!({
+                "__type":"Message:#Exchange", "ItemId":{"Id":id}, "ParentFolderId":{"Id":folder},
+                "IsRead":true, "DateTimeReceived":"2026-12-27T08:01:00Z","HasAttachments":true
+            })
+        };
+        let mut protected = message("restricted", "In");
+        protected["IsRestricted"] = json!(true);
+        let mut draft = message("draft", "In");
+        draft["IsDraft"] = json!(true);
+        let mut undated = message("partial", "In");
+        undated["DateTimeReceived"] = Value::Null;
+        let thread = single(json!({"Conversation":{
+            "ConversationId":{"Id":"Ab"},
+            "ConversationNodes":[
+                {"Items":[message("reply", "In"), message("copy", "S"), protected]},
+                {"Items":[message("reply2", "In"), draft, undated]}
+            ]
+        }}));
+        let fake = Fake(
+            vec![
+                ("StartupData", startup()),
+                ("FindConversation", page()),
+                ("StartupData", startup()),
+                ("GetConversationItems", thread.clone()),
+                ("StartupData", startup()),
+                ("GetConversationItems", thread),
+                ("StartupData", startup()),
+            ]
+            .into_iter(),
+        );
+        let (mut service, _) = Service::connect(fake).unwrap();
+        let thread_id = "Ab".parse().unwrap();
+        let found = service
+            .deliveries(&thread_id, &"In".parse().unwrap())
+            .unwrap();
+        assert!(found.incomplete);
+        assert_eq!(
+            found
+                .items
+                .iter()
+                .map(|d| d.item.as_str())
+                .collect::<Vec<_>>(),
+            ["reply", "reply2"]
+        );
+        assert_eq!(found.items[0].has_attachments, Some(true));
+        assert_eq!(
+            service.deliveries(&thread_id, &"S".parse().unwrap()).err(),
+            Some(Error::Identity)
+        );
+        assert_eq!(service.transport.0.len(), 0);
+    }
 }

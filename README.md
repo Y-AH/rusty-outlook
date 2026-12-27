@@ -71,14 +71,28 @@ Open the bilingual facilities thread for a table, folded signature, file cards
 and a Safe Links review. The demo Calendar includes a meeting and an all-day
 event; responses and new events stay local.
 
+## Connect OpenCode
+
+Try `cargo run --locked -- --demo mcp` and choose **Account → Enable MCP**.
+While the desktop is running, OpenCode can read mail and subscribe to
+`mail.received` for new Inbox messages, including replies. The demo simulates
+one arrival. Access is off by default and limited to this computer.
+
+The [setup guide](docs/operations/mcp.md) covers the token, OpenCode
+configuration and a one-shot automation. Review the [read and event
+limits](docs/contracts/mcp.md) before granting access to a real mailbox.
+Clients can retain mail or pass it to their model.
+
 ## Verify
 
 ```sh
 git diff --check
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
 cargo test --workspace --locked
 cargo test --locked -p outlook-web -- --ignored
+cargo run --locked --no-default-features --quiet -- --demo
 cargo run --locked -- --demo
 ```
 

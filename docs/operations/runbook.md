@@ -65,6 +65,21 @@ This check covers the demo process. Live mailbox behavior requires a separate ch
 For the encrypted cache, run `cargo test --locked -p outlook-store protected`.
 The test does not need Secret Service or Outlook.
 
+## Check local MCP access
+
+Run `cargo test --locked -p rusty-outlook mcp` for the server and read tools,
+`cargo test --locked --workspace arrivals` for Inbox detection and
+`cargo test --locked -p outlook-web protected` for protected content.
+Run the ignored keyring test only in a disposable login environment with a
+private home, D-Bus session and unlocked, empty Secret Service. It replaces
+and deletes test credentials. The explicit test guard is
+`RUSTY_OUTLOOK_DISPOSABLE_MCP_TEST=yes`.
+
+Follow the [synthetic automation check](mcp.md#verify-a-demo-arrival).
+Confirm that enabling opens only the loopback listener and that disabling
+or exiting closes it. Check token rotation rejects the previous token and
+that switching demo identities stops access.
+
 ## Diagnose a local verification failure
 
 1. Check `git status --short --branch`, `rustc --version` and `cargo --version`.

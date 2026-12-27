@@ -1,6 +1,8 @@
 //! One serial worker owns the provider, mailbox and optional synthetic store.
 //! Cancellation closes a live pipe on shutdown. Switching views supersedes
 //! outstanding work without interrupting a framed Chromium response.
+mod arrivals;
+pub(crate) mod mcp;
 mod retention;
 mod write;
 use crate::{
@@ -134,6 +136,7 @@ impl Cancellation {
 }
 
 pub struct Worker {
+    pub hub: crate::mcp::Hub,
     commands: mpsc::Sender<Request>,
     cancel: Arc<Cancellation>,
     join: Option<thread::JoinHandle<()>>,
@@ -148,8 +151,20 @@ impl Worker {
         let (updates, receiver) = async_channel::unbounded();
         let cancel = Arc::new(Cancellation::default());
         let stop = cancel.clone();
+        let (hub, reads) = crate::mcp::Hub::new();
+        let reader_hub = hub.clone();
         let join = thread::spawn(move || {
-            if let Err(error) = run(config, interactive, &stop, incoming, &updates) {
+            let result = run(
+                config,
+                interactive,
+                &stop,
+                incoming,
+                &updates,
+                &reader_hub,
+                reads,
+            );
+            reader_hub.stop();
+            if let Err(error) = result {
                 if config.is_none()
                     && matches!(
                         error,
@@ -166,6 +181,7 @@ impl Worker {
         });
         (
             Self {
+                hub,
                 commands,
                 cancel,
                 join: Some(join),
@@ -201,6 +217,7 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.cancel.stop.store(true, Ordering::Release);
+        self.hub.stop();
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
@@ -528,6 +545,8 @@ fn run(
     cancel: &Cancellation,
     commands: mpsc::Receiver<Request>,
     updates: &async_channel::Sender<Update>,
+    hub: &crate::mcp::Hub,
+    reads: mpsc::Receiver<crate::mcp::Request>,
 ) -> Result<(), Error> {
     let mut protected_cache = if config.is_none() {
         outlook_store::ProtectedCache::open().ok()
@@ -682,10 +701,31 @@ fn run(
     let mut confirmed_recheck = false;
     let mut confirmed_text = false;
     let mut retention = retention::Retention::default();
+    let mut mcp: Option<mcp::Reader> = None;
     let mut showcase_calendar = config
         .filter(|config| config.scenario == Scenario::Showcase)
         .map(|_| demo::ShowcaseCalendar::new(jiff::Zoned::now().date()));
     while !cancel.stop.load(Ordering::Acquire) {
+        // At most one tool before checking the UI queue. MCP never advances
+        // the selection serial and loses its cursors when consent changes.
+        let read = reads.try_recv().ok();
+        if let Some(backend) = hub.current().filter(|b| b.alive()) {
+            if mcp
+                .as_ref()
+                .is_some_and(|r| !Arc::ptr_eq(&r.backend.events, &backend.events))
+            {
+                mcp = None;
+            }
+            let reader = mcp.get_or_insert_with(|| mcp::Reader::new(backend));
+            reader
+                .watcher
+                .tick(&reader.backend, &mut source, &mail, &mode, cancel)?;
+            if let Some(read) = read {
+                reader.dispatch(read, &mut source, &mail, &mode, cancel)?;
+            }
+        } else {
+            mcp = None;
+        }
         let mut request = match commands.recv_timeout(Duration::from_millis(100)) {
             Ok(request) => request,
             Err(RecvTimeoutError::Disconnected) => break,
@@ -945,6 +985,13 @@ fn run(
             }
             let refreshed = candidate.synced_at != mail.synced_at;
             mail = candidate;
+            if refreshed
+                && matches!(source, Source::Browser(_))
+                && matches!(request.action, Action::Refresh(_))
+                && let Some(reader) = &mut mcp
+            {
+                reader.watcher.refreshed(&mail, &staged);
+            }
             if let Some(cache) = protected_cache.as_mut()
                 && matches!(source, Source::Browser(_))
             {

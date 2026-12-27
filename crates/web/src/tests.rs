@@ -655,7 +655,20 @@ fn guarded(steps: Vec<(&'static str, Result<Value>)>) -> Service<Guarded> {
 }
 
 #[test]
-fn ambiguous_or_protected_startup_references_leave_previews_intact() {
+fn protected_previews_do_not_enter_the_mailbox_or_search_index() {
+    let mut data = page();
+    let rows = &mut data["Body"]["Conversations"];
+    rows[0]["Preview"] = json!("Private");
+    rows[0]["IsRightsManaged"] = json!(true);
+    rows[1]["Preview"] = json!("Private");
+    rows[1]["ItemIds"] = json!([{"Id":"one","IsEncrypted":true}]);
+    let page = wire::page(&data, &"In".parse().unwrap()).unwrap();
+    assert_eq!(page.rows.len(), 2);
+    assert!(page.rows.iter().all(|r| r.preview.is_empty()));
+}
+
+#[test]
+fn ambiguous_or_protected_startup_references_preserve_rows_without_item_access() {
     for case in [
         "empty",
         "multiple",

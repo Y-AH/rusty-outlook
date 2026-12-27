@@ -67,3 +67,13 @@ external server and needs a separate loading policy.
 
 Saving a draft can change the server mailbox. Sending requests delivery to
 recipients. Treat save and delivery as separate writes. Never retry uncertain delivery automatically.
+
+### Inbox arrival
+
+A newly delivered Inbox item, including a reply within a known conversation.
+An unread count or a changed conversation alone cannot establish delivery.
+
+### MCP event cursor
+
+A position in the local replay window. Keep it separate from Outlook page
+positions and thread synchronization state.

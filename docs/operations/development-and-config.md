@@ -23,6 +23,7 @@ cargo run --locked --offline -- --demo
 | `cargo run --quiet --locked -- --version` | Print the workspace package version. |
 | `cargo run --quiet --locked -- --demo` | Open an in-memory desktop fixture. |
 | `cargo run --quiet --locked -- --demo showcase` | Open synthetic corporate mail and calendar without account access. |
+| `cargo run --locked -- --demo mcp` | Simulate one Inbox arrival after a client subscribes. Follow the [OpenCode guide](mcp.md). |
 | `cargo run --locked --no-default-features -- --demo` | Print two synthetic rows and exit. |
 | `cargo run --locked -- --demo-persistent` | Create or reopen the first SQLite demo and display the Inbox. |
 | `cargo run --locked -- --demo-persistent offline` | Read a previously saved synthetic mailbox. |
@@ -45,6 +46,11 @@ stores synthetic mail. Its database is
 prevents a second persistent launch or removal during use. Keep the directory
 outside the checkout. The in-memory demo uses neither the database nor a
 browser. Cargo writes build artifacts under its target directory.
+
+The desktop feature includes the MCP listener. It binds only when enabled.
+In normal operation Secret Service stores the consent, identity and access
+token in a separate item. Demos keep the token in memory. The OpenCode
+process reads `RUSTY_OUTLOOK_MCP_TOKEN` from its own environment.
 
 ## Workspace
 
