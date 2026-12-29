@@ -75,5 +75,12 @@ An unread count or a changed conversation alone cannot establish delivery.
 
 ### MCP event cursor
 
-A position in the local replay window. Keep it separate from Outlook page
-positions and thread synchronization state.
+A position in one mailbox's local replay window. It survives restarts
+while the same MCP grant remains enabled. Keep it separate from Outlook
+page positions and thread synchronization state.
+
+### Inbox scan checkpoint
+
+The time range already checked for arrivals. A complete scan advances
+the lower bound for the next check. The latest delivery time alone cannot
+prove coverage because a newer item can appear on an earlier page.

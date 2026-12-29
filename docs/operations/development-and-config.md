@@ -48,9 +48,12 @@ outside the checkout. The in-memory demo uses neither the database nor a
 browser. Cargo writes build artifacts under its target directory.
 
 The desktop feature includes the MCP listener. It binds only when enabled.
-In normal operation Secret Service stores the consent, identity and access
-token in a separate item. Demos keep the token in memory. The OpenCode
-process reads `RUSTY_OUTLOOK_MCP_TOKEN` from its own environment.
+In normal operation Secret Service stores consent, identity, the access
+token and a distinct event encryption key in a separate item. The worker
+atomically replaces `$XDG_STATE_HOME/rusty-outlook/mcp-events-v1.cache`
+under a private directory, falling back to `$HOME/.local/state` for the
+state root. See [replay and retention](../contracts/mcp.md#restart-and-recovery).
+Demos keep MCP credentials and events in memory. The OpenCode process reads `RUSTY_OUTLOOK_MCP_TOKEN` from its own environment.
 
 ## Workspace
 
@@ -58,7 +61,7 @@ process reads `RUSTY_OUTLOOK_MCP_TOKEN` from its own environment.
 |---|---|---|
 | [rusty-outlook](../../crates/app/) | Launch, synthetic provider, terminal output, live worker and desktop application | `cargo test --locked -p rusty-outlook` |
 | [outlook-core](../../crates/core/) | Pure mailbox rules and tests | `cargo test --locked -p outlook-core` |
-| [outlook-store](../../crates/store/) | Synthetic SQLite migrations and scoped snapshots | `cargo test --locked -p outlook-store` |
+| [outlook-store](../../crates/store/) | Synthetic SQLite migrations, protected mailbox cache and encrypted event journal | `cargo test --locked -p outlook-store` |
 | [outlook-web](../../crates/web/) | Managed Chromium and typed Outlook Web operations | `cargo test --locked -p outlook-web` |
 
 Commit `Cargo.lock` with intentional dependency changes. Use the

@@ -252,3 +252,42 @@ verification in the working tree based on `7313093`. See the
 Live delivery, actual service fields and throttling, suspend and resume,
 and a desktop restart with a real mailbox remain unverified. No live mail,
 installed client configuration, deployment or release was involved.
+
+## MCP attachment downloads — 2026-12-27
+
+Implemented [explicit local saves](contracts/mcp.md#attachment-downloads)
+in the working tree based on `9f6eff4`. An isolated desktop demo served
+seven tools over authenticated HTTP. Two requests saved separate copies
+of the same file. A client-supplied path failed and the item remained unread.
+OpenCode 2.6.7 ran the [documented example](operations/mcp.md#download-an-attachment)
+using a local scripted model. All three files had the expected 48 bytes,
+0600 permissions and separate 0700 directories.
+
+Worker and adapter tests checked cancellation, offline or limited access,
+item and attachment mismatches, protection, size, folder changes and
+identity replacement. All 148 workspace tests passed. Both ignored tests
+passed separately in disposable environments. Formatting, both Clippy
+configurations and both demos passed. Live Outlook downloads and actual
+mailbox policies remain unverified.
+
+## MCP event recovery — 2026-12-28
+
+Implemented [restart recovery](contracts/mcp.md#restart-and-recovery) in
+the working tree based on `9f6eff4`. Two isolated OpenCode 2.6.7 automations
+remained active across separate synthetic server processes. One exercised
+listener shutdown and the other the worker disconnect used on expiry.
+A temporary test harness passed an overlapping synthetic Inbox page to
+the restored watcher before reconnect. Each automation replayed the new
+reply, called `mail_read` and verified the message once.
+
+Tests covered a silent first watch, interrupted pages, simultaneous
+replies, unchanged event IDs, age and count limits, partial scans, failed
+writes and explicit disable. A disposable Secret Service verified that
+upgrading existing consent preserves the bearer and that disable, rotation,
+identity change and sign-out discard recovery state. Storage tests covered
+cache purge, private modes, tampering and a different key.
+
+Both Clippy configurations, formatting, 153 workspace tests and the two
+demos passed. The ignored Chromium and Secret Service tests passed in
+isolation. Live Outlook expiry, actual offline deliveries and recovery
+with a real mailbox remain unverified.

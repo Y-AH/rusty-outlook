@@ -16,6 +16,7 @@ use std::{
     collections::HashSet,
     env,
     fs::{self, DirBuilder, File, OpenOptions},
+    io::Write,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -782,7 +783,69 @@ fn state_root() -> CacheResult<PathBuf> {
     Ok(base.join("rusty-outlook"))
 }
 
-#[cfg(test)]
+/// Replay belongs to the MCP grant. Expiring the Outlook session clears the
+/// mailbox database and its key independently of this encrypted checkpoint.
+pub struct EventJournal {
+    root: PathBuf,
+    key: Zeroizing<[u8; KEY_LEN]>,
+}
+
+impl EventJournal {
+    const FILE: &str = "mcp-events-v1.cache";
+    const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+    pub fn open(key: [u8; KEY_LEN]) -> CacheResult<Self> {
+        Self::at(state_root()?, key)
+    }
+
+    pub fn at(root: PathBuf, key: [u8; KEY_LEN]) -> CacheResult<Self> {
+        private_dir(&root)?;
+        Ok(Self {
+            root,
+            key: Zeroizing::new(key),
+        })
+    }
+
+    pub fn load(&self) -> CacheResult<Option<Zeroizing<Vec<u8>>>> {
+        let path = self.root.join(Self::FILE);
+        checked_dir(&self.root)?;
+        if !private_file(&path)? {
+            return Ok(None);
+        }
+        if path.metadata().map_err(|_| CacheError::Io)?.len() > Self::MAX_BYTES as u64 {
+            return Err(CacheError::Corrupt);
+        }
+        let bytes = fs::read(path).map_err(|_| CacheError::Io)?;
+        decrypt(&self.key, &bytes).map(Some)
+    }
+
+    pub fn save(&self, data: &[u8]) -> CacheResult<()> {
+        checked_dir(&self.root)?;
+        let path = self.root.join(Self::FILE);
+        private_file(&path)?;
+        let bytes = encrypt(&self.key, data)?;
+        if bytes.len() > Self::MAX_BYTES {
+            return Err(CacheError::Io);
+        }
+        let mut temp = tempfile::NamedTempFile::new_in(&self.root).map_err(|_| CacheError::Io)?;
+        temp.write_all(&bytes).map_err(|_| CacheError::Io)?;
+        temp.as_file().sync_all().map_err(|_| CacheError::Io)?;
+        temp.persist(path).map_err(|_| CacheError::Io)?;
+        File::open(&self.root)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|_| CacheError::Io)
+    }
+
+    pub fn clear_system() -> CacheResult<()> {
+        let root = state_root()?;
+        if root.try_exists().map_err(|_| CacheError::Io)? {
+            checked_dir(&root)?;
+            remove_cache_file(&root.join(Self::FILE))?;
+        }
+        Ok(())
+    }
+}
+
 fn encrypt(key_bytes: &[u8; KEY_LEN], plaintext: &[u8]) -> CacheResult<Vec<u8>> {
     let unbound =
         UnboundKey::new(&CHACHA20_POLY1305, key_bytes).map_err(|_| CacheError::Keyring)?;
@@ -878,6 +941,37 @@ mod tests {
             *self.legacy.borrow_mut() = None;
             Ok(())
         }
+    }
+
+    #[test]
+    fn event_journal_is_private_and_survives_only_with_its_own_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("state");
+        let journal = EventJournal::at(root.clone(), [9; 32]).unwrap();
+        let path = root.join(EventJournal::FILE);
+        assert!(journal.load().unwrap().is_none());
+        journal.save(b"old").unwrap();
+        journal.save(b"synthetic-item-id").unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("synthetic-item-id"));
+        assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+        assert_eq!(root.metadata().unwrap().mode() & 0o777, 0o700);
+        ProtectedCache::at(root.clone(), MemCacheKeys::default())
+            .clear()
+            .unwrap();
+        assert_eq!(
+            journal.load().unwrap().unwrap().as_slice(),
+            b"synthetic-item-id"
+        );
+        let wrong = EventJournal::at(root, [10; 32]).unwrap();
+        assert_eq!(wrong.load().unwrap_err(), CacheError::Corrupt);
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(journal.load().unwrap_err(), CacheError::Corrupt);
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(temp.path().join("other"), &path).unwrap();
+        assert!(journal.load().is_err());
+        assert!(journal.save(b"refuse").is_err());
     }
 
     #[test]

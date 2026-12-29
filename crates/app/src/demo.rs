@@ -9,6 +9,7 @@ use outlook_core::{
 const DESIGN: &str = "design";
 const LUNCH: &str = "lunch";
 const PROOF: &str = "proof";
+pub const PROOF_FILE: &[u8] = b"Field guide proofs\nCheck the cover in daylight.\n";
 
 fn row(
     id: &str,
@@ -667,11 +668,21 @@ fn load_threads(mail: &mut Mailbox) {
             "The terrace is open again. Shall we meet there?\n\nI can bring the sketches from the studio.",
         )),
     ]);
-    mail.thread_mut(PROOF.parse().unwrap()).merge([
-        Ok(message("p1", "inbox", "Noura Salim",
-            "The printer sent the first set of proofs. The red on the cover looks good in daylight.")),
-        Err("p2".parse().unwrap()),
-    ]);
+    let mut proof = message(
+        "p1",
+        "inbox",
+        "Noura Salim",
+        "The printer sent the first set of proofs. The red on the cover looks good in daylight.",
+    );
+    proof.details.attachments = Some(vec![outlook_core::Attachment {
+        id: Some("proof-notes".parse().unwrap()),
+        name: "proof-notes.txt".into(),
+        content_type: Some("text/plain".into()),
+        size: Some(PROOF_FILE.len() as u64),
+        inline: false,
+    }]);
+    mail.thread_mut(PROOF.parse().unwrap())
+        .merge([Ok(proof), Err("p2".parse().unwrap())]);
     let invitation = ItemUpdate {
         details: Default::default(),
         id: "g1".parse().unwrap(),

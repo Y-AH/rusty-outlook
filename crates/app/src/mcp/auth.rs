@@ -1,7 +1,9 @@
 //! The keyring record holds both consent and the mailbox binding. It is
 //! independent of the Microsoft credential vault and the cache key.
+use super::events::Events;
 use base64::prelude::*;
 use outlook_core::Mailbox;
+use outlook_store::EventJournal;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::sync::{
@@ -37,6 +39,25 @@ struct Consent {
     enabled: bool,
     identity: Identity,
     token: String,
+    #[serde(default)]
+    event_key: Option<[u8; 32]>,
+}
+
+pub struct Access {
+    pub token: Zeroizing<String>,
+    pub events: Events,
+}
+
+pub const STORAGE: &str = "Could not access local MCP event history. Check storage or disable and re-enable MCP to reset it.";
+
+impl Access {
+    fn open(token: Zeroizing<String>, key: [u8; 32]) -> Result<Self, &'static str> {
+        let journal = EventJournal::open(key).map_err(|_| STORAGE)?;
+        Ok(Self {
+            token,
+            events: Events::restore(journal).map_err(|_| STORAGE)?,
+        })
+    }
 }
 
 impl Consent {
@@ -73,7 +94,7 @@ pub fn change(
     identity: Option<Identity>,
     action: Action,
     cancelled: &AtomicBool,
-) -> Result<Option<Zeroizing<String>>, &'static str> {
+) -> Result<Option<Access>, &'static str> {
     let _lock = CHANGES.lock().map_err(|_| ERROR)?;
     if cancelled.load(Ordering::Acquire) {
         return Ok(None);
@@ -87,6 +108,7 @@ pub fn change(
         keys.unlock().await.map_err(|_| ERROR)?;
         let Some(identity) = identity else {
             keys.delete(&ATTRS).await.map_err(|_| ERROR)?;
+            EventJournal::clear_system().map_err(|_| STORAGE)?;
             return Ok(None);
         };
         let items = keys.search_items(&ATTRS).await.map_err(|_| ERROR)?;
@@ -97,9 +119,10 @@ pub fn change(
                 let saved: Consent =
                     serde_json::from_slice(secret.as_bytes()).map_err(|_| ERROR)?;
                 match saved.open(&identity) {
-                    Some(token) => Some((token, saved.enabled)),
+                    Some(token) => Some((token, saved.enabled, saved.event_key)),
                     None => {
                         keys.delete(&ATTRS).await.map_err(|_| ERROR)?;
+                        EventJournal::clear_system().map_err(|_| STORAGE)?;
                         None
                     }
                 }
@@ -109,16 +132,30 @@ pub fn change(
         // A deliberate pause must not force clients to reconfigure. Only
         // rotation or a new binding issues a replacement credential.
         let token = match (action, existing) {
-            (Action::Restore, Some((token, true))) => return Ok(Some(token)),
-            (Action::Restore, _) | (Action::Disable, None) => return Ok(None),
+            (Action::Restore | Action::Enable, Some((token, true, Some(key)))) => {
+                return Access::open(token, key).map(Some);
+            }
+            // Upgrade existing access without changing the configured bearer.
+            (Action::Restore, Some((token, true, None))) => token,
+            (Action::Restore, _) => return Ok(None),
+            (Action::Disable, None) => {
+                EventJournal::clear_system().map_err(|_| STORAGE)?;
+                return Ok(None);
+            }
             (Action::Rotate, _) | (Action::Enable, None) => generate()?,
-            (_, Some((token, _))) => token,
+            (_, Some((token, _, _))) => token,
         };
-        let record = Consent {
+        let mut record = Consent {
             identity,
             enabled: action != Action::Disable,
             token: token.to_string(),
+            event_key: None,
         };
+        if record.enabled {
+            SystemRandom::new()
+                .fill(record.event_key.insert([0; 32]))
+                .map_err(|_| ERROR)?;
+        }
         let secret = Zeroizing::new(serde_json::to_vec(&record).map_err(|_| ERROR)?);
         if cancelled.load(Ordering::Acquire) {
             return Ok(None);
@@ -131,7 +168,11 @@ pub fn change(
         )
         .await
         .map_err(|_| ERROR)?;
-        Ok(record.enabled.then_some(token))
+        EventJournal::clear_system().map_err(|_| STORAGE)?;
+        record
+            .event_key
+            .map(|key| Access::open(token, key))
+            .transpose()
     })
 }
 
@@ -150,6 +191,7 @@ mod tests {
         assert_ne!(token, generate().unwrap());
         let record = Consent {
             enabled: true,
+            event_key: None,
             identity: Identity::verified(&mail, "one"),
             token: token.to_string(),
         };
@@ -182,18 +224,87 @@ mod tests {
             .unwrap()
         };
         assert!(apply(Action::Restore, false).is_none());
-        let first = apply(Action::Enable, false).unwrap();
-        assert_eq!(apply(Action::Restore, false).unwrap(), first);
+        // Existing installations have a bearer token and no journal key.
+        let previous = generate().unwrap();
+        let legacy = serde_json::json!({
+            "identity": Identity::verified(&demo::mailbox(false), "test"),
+            "enabled": true,
+            "token": previous.as_str(),
+        });
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let keys = oo7::Keyring::new().await.unwrap();
+                keys.unlock().await.unwrap();
+                keys.create_item(
+                    "Legacy fixture",
+                    &ATTRS,
+                    oo7::Secret::blob(legacy.to_string().as_bytes()),
+                    true,
+                )
+                .await
+                .unwrap();
+            });
+        let first = apply(Action::Restore, false).unwrap();
+        assert_eq!(first.token, previous);
+        first.events.test_publish("one");
+        let first = first.token;
+        let restored = apply(Action::Restore, false).unwrap();
+        assert!(
+            restored
+                .events
+                .recovery()
+                .arrivals
+                .conversation(&"one".parse().unwrap())
+                .is_some()
+        );
+        assert_eq!(restored.token, first);
         assert!(apply(Action::Disable, false).is_none());
         assert!(apply(Action::Restore, false).is_none());
-        assert_eq!(apply(Action::Enable, false).unwrap(), first);
+        let fresh = apply(Action::Enable, false).unwrap();
+        assert_eq!(fresh.token, first);
+        assert!(
+            fresh
+                .events
+                .recovery()
+                .arrivals
+                .conversation(&"one".parse().unwrap())
+                .is_none()
+        );
+        fresh.events.test_publish("two");
         let second = apply(Action::Rotate, false).unwrap();
-        assert_ne!(first, second);
-        assert_eq!(apply(Action::Restore, false).unwrap(), second);
+        assert!(
+            second
+                .events
+                .recovery()
+                .arrivals
+                .conversation(&"two".parse().unwrap())
+                .is_none()
+        );
+        second.events.test_publish("three");
+        assert_ne!(first, second.token);
+        assert_eq!(apply(Action::Restore, false).unwrap().token, second.token);
         assert!(apply(Action::Restore, true).is_none());
         assert!(apply(Action::Restore, false).is_none());
-        apply(Action::Enable, false);
+        let new_access = apply(Action::Enable, false).unwrap();
+        assert!(
+            new_access
+                .events
+                .recovery()
+                .arrivals
+                .conversation(&"three".parse().unwrap())
+                .is_none()
+        );
+        new_access.events.test_publish("four");
+        let other_key = EventJournal::open([0; 32]).unwrap();
+        assert_eq!(
+            other_key.load().unwrap_err(),
+            outlook_store::CacheError::Corrupt
+        );
         forget().unwrap();
+        assert!(other_key.load().unwrap().is_none());
         assert!(apply(Action::Restore, false).is_none());
     }
 }

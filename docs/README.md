@@ -48,6 +48,8 @@ describes contribution and verification boundaries.
 - [ADR 0019 — Render structured synthetic mail with native controls](adr/0019-inert-rich-mail-showcase.md)
 - [ADR 0020 — Store the active mailbox cache in SQLCipher](adr/0020-sqlcipher-mailbox-cache.md)
 - [ADR 0021 — Embedded read-only MCP](adr/0021-embedded-mail-mcp.md)
+- [ADR 0022 — Local attachment downloads through MCP](adr/0022-mcp-attachment-downloads.md)
+- [ADR 0023 — Resume Inbox events across restarts](adr/0023-mcp-event-recovery.md)
 
 ## Contracts
 

@@ -471,9 +471,17 @@ CreateAttachment uses a versioned ParentItemId and one FileAttachment.
 DeleteAttachment targets one ID checked on the current draft. Read back
 the entire file list after either operation. GetAttachment as JSON returned
 HTTP 400. Archived GetFileAttachment URLs used a separate attachment
-host. The adapter attempts only a fixed same-origin GET with an encoded
-attachment ID and redirects disabled. Its binary response handling has
-a disposable browser test. Never transfer authorization to another host.
+host. The [native transport](../../crates/web/src/http.rs) builds a fixed
+`GetFileAttachment` GET on `attachments.office.net` using the encoded
+mailbox address. Without a usable address it falls back to the Outlook
+origin. It does not follow redirects or take a URL from a message or client.
+
+Desktop and [MCP downloads](mcp.md#attachment-downloads) share the transfer
+adapter. Resolve only a file attachment with a usable ID. Inspect the fresh
+item, verify conversation and parent folder, and reject absent, ambiguous
+or protected files. Check the account again before publishing the bytes.
+Synthetic tests cover these checks and the transport. Live download
+acceptance remains unverified.
 
 The October compose script distinguishes Sensitivity, MSIPLabelGuid
 and conditional ComplianceId paths. The native request did not implement

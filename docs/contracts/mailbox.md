@@ -106,10 +106,10 @@ Check the returned item state or folder-local summary before reporting success.
 
 When supplied, show sender address, To, Cc and attachment names, sizes and
 inline status. Retain them across partial updates in memory. Only an
-explicit Save as action for a file with a mailbox attachment ID can
-request bytes. Check membership in the fresh item first. A native picker
-chooses the destination. Publish a private file without replacing an
-existing path. Never open it automatically.
+explicit request for a file with a mailbox attachment ID can request
+bytes. Check membership in the fresh item first. Desktop **Save as…**
+uses a native picker. [MCP downloads](mcp.md#attachment-downloads) use
+a private directory in Downloads. Never replace or automatically open a file.
 
 ## Read-only clients
 

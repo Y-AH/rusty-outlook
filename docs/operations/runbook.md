@@ -68,7 +68,8 @@ The test does not need Secret Service or Outlook.
 ## Check local MCP access
 
 Run `cargo test --locked -p rusty-outlook mcp` for the server and read tools,
-`cargo test --locked --workspace arrivals` for Inbox detection and
+`cargo test --locked --workspace arrivals` for Inbox recovery,
+`cargo test --locked -p outlook-store event_journal` for checkpoint storage and
 `cargo test --locked -p outlook-web protected` for protected content.
 Run the ignored keyring test only in a disposable login environment with a
 private home, D-Bus session and unlocked, empty Secret Service. It replaces
@@ -76,9 +77,16 @@ and deletes test credentials. The explicit test guard is
 `RUSTY_OUTLOOK_DISPOSABLE_MCP_TEST=yes`.
 
 Follow the [synthetic automation check](mcp.md#verify-a-demo-arrival).
+Run the [demo attachment download](mcp.md#download-an-attachment) and
+verify that a repeat creates a separate private copy. Run
+`cargo test --workspace --locked attachment_download` for membership,
+cancellation, size and account checks.
 Confirm that enabling opens only the loopback listener and that disabling
 or exiting closes it. Check token rotation rejects the previous token and
-that switching demo identities stops access.
+that switching demo identities stops access. The stream should report
+access revocation only on explicit disable. The demo has no durable
+consent. Use the worker restart tests for replay across lifetimes and
+the [reconnect guide](mcp.md#resume-a-watch) for existing watches.
 
 ## Diagnose a local verification failure
 

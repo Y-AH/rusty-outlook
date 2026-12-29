@@ -5,7 +5,7 @@ mod actions;
 mod attachments;
 mod auth;
 mod calendar;
-pub use attachments::{Transfer, TransferResult, safe_name};
+pub use attachments::{MAX_ATTACHMENT_BYTES, Transfer, TransferResult, safe_name};
 pub use calendar::{CalendarCommand, CalendarResult};
 mod compose;
 pub use actions::{FolderRole, MoveConversation, ReadScope, SetFlag, SetRead};

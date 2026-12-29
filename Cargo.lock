@@ -5024,6 +5024,7 @@ dependencies = [
  "async-stream",
  "axum",
  "base64 0.23.1",
+ "dirs",
  "gpui",
  "gpui_platform",
  "hyper",

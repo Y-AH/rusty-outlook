@@ -10,7 +10,7 @@ use std::{
 use wire::compose::{Operation, result};
 
 const UPLOAD: u64 = 10 * 1024 * 1024;
-const DOWNLOAD: u64 = 25 * 1024 * 1024;
+pub const MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_DOWNLOAD_B64: usize = 35_000_000;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -171,7 +171,7 @@ impl<T: Transport> Service<T> {
         }
         if files
             .iter()
-            .any(|a| a.id.as_ref() == Some(id) && a.size.is_some_and(|n| n > DOWNLOAD))
+            .any(|a| a.id.as_ref() == Some(id) && a.size.is_some_and(|n| n > MAX_ATTACHMENT_BYTES))
         {
             return Ok(TransferResult::Size);
         }
@@ -189,7 +189,7 @@ impl<T: Transport> Service<T> {
         let bytes = BASE64_STANDARD
             .decode(encoded)
             .map_err(|_| Error::Protocol)?;
-        if bytes.len() as u64 > DOWNLOAD {
+        if bytes.len() as u64 > MAX_ATTACHMENT_BYTES {
             return Ok(TransferResult::Size);
         }
         self.verify()?;
@@ -304,6 +304,114 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{page, single, startup, thread};
+    use serde_json::json;
+
+    struct AttachmentMailbox {
+        inspected: Value,
+        downloaded: bool,
+        switch_after_download: bool,
+    }
+
+    impl Transport for AttachmentMailbox {
+        fn read(&mut self, read: Read<'_>) -> Result<Value> {
+            match read {
+                Read::Startup => {
+                    let mut data = startup();
+                    if self.downloaded && self.switch_after_download {
+                        data["owaUserConfig"]["SessionSettings"]["MailboxGuid"] =
+                            json!("dddddddd-dddd-dddd-dddd-dddddddddddd");
+                    }
+                    Ok(data)
+                }
+                Read::Page(..) => Ok(page()),
+                _ => panic!("unexpected read"),
+            }
+        }
+
+        fn compose(&mut self, operation: Operation<'_>) -> Result<Value> {
+            match operation {
+                Operation::Inspect(key) if key.as_str() == "one" => Ok(single(json!({
+                    "__type":"ItemInfoResponseMessage:#Exchange", "Items":[self.inspected]
+                }))),
+                Operation::Download(key) if key.as_str() == "file" => {
+                    assert!(!self.downloaded);
+                    self.downloaded = true;
+                    Ok(json!({"Content": BASE64_STANDARD.encode(b"proof")}))
+                }
+                _ => panic!("unexpected operation"),
+            }
+        }
+    }
+
+    #[test]
+    fn attachment_download_rechecks_membership_protection_size_and_identity() {
+        let file = json!({"__type":"FileAttachment:#Exchange", "AttachmentId":{"Id":"file"},
+            "Name":"proof.txt","Size":5});
+        let mut data = thread();
+        let item = &mut data["Body"]["ResponseMessages"]["Items"][0]["Conversation"]["ConversationNodes"]
+            [0]["Items"][0];
+        item["ConversationId"] = json!({"Id":"Ab"});
+        item["Attachments"] = json!([file]);
+        let original = item.clone();
+        for case in [
+            "ok",
+            "moved",
+            "missing",
+            "duplicate",
+            "protected",
+            "restricted_file",
+            "large",
+            "switched",
+        ] {
+            let mut inspected = original.clone();
+            match case {
+                "moved" => inspected["ParentFolderId"]["Id"] = json!("other"),
+                "missing" => inspected["Attachments"] = json!([]),
+                "duplicate" => inspected["Attachments"] = json!([file, file]),
+                "protected" => inspected["IsRestricted"] = json!(true),
+                "restricted_file" => inspected["Attachments"][0]["IsEncrypted"] = json!(true),
+                "large" => inspected["Attachments"][0]["Size"] = json!(MAX_ATTACHMENT_BYTES + 1),
+                _ => (),
+            }
+            let (mut service, mut inbox) = Service::connect(AttachmentMailbox {
+                inspected,
+                downloaded: false,
+                switch_after_download: case == "switched",
+            })
+            .unwrap();
+            let id: ConversationId = "Ab".parse().unwrap();
+            inbox
+                .mail
+                .thread_mut(id.clone())
+                .apply(wire::thread(&data, &id, &[]).unwrap());
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("proof.txt");
+            let task = Transfer::Download(
+                id,
+                "one".parse().unwrap(),
+                "file".parse().unwrap(),
+                path.clone(),
+            );
+            let result = service.transfer(&inbox.mail, &task, || false);
+            assert_eq!(
+                service.transport.downloaded,
+                matches!(case, "ok" | "switched"),
+                "{case}"
+            );
+            assert_eq!(path.exists(), case == "ok", "{case}");
+            match case {
+                "ok" => {
+                    assert!(matches!(result, Ok(TransferResult::Downloaded)));
+                    assert_eq!(std::fs::read(path).unwrap(), b"proof");
+                }
+                "switched" => assert!(matches!(result, Err(Error::Identity))),
+                "large" => assert!(matches!(result, Ok(TransferResult::Size))),
+                _ => assert!(matches!(result, Ok(TransferResult::Failed))),
+            }
+        }
+    }
+
     #[test]
     fn downloads_are_private_and_never_replace_existing_files() {
         use std::os::unix::fs::PermissionsExt;

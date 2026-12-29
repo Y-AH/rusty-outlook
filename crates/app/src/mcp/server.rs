@@ -62,14 +62,12 @@ pub(crate) async fn serve(
     // detaches HTTP tasks which would outlive token rotation.
     let mut clients = JoinSet::new();
     let mut check = time::interval(Duration::from_millis(150));
-    let mut expiry = time::interval(Duration::from_secs(1));
     while backend.alive() {
         tokio::select! {
             biased;
             _ = &mut shutdown => break,
             _ = clients.join_next(), if !clients.is_empty() => {},
             _ = check.tick() => {},
-            _ = expiry.tick() => backend.events.expire(),
             accepted = listener.accept(), if clients.len() < MAX_CONNECTIONS => {
                 let Ok((socket, _)) = accepted else { break };
                 let router = TowerToHyperService::new(app.clone());
@@ -143,7 +141,7 @@ async fn dispatch(State(ep): State<Arc<Endpoint>>, request: Request) -> Response
             scheme.eq_ignore_ascii_case("bearer")
                 && bool::from(key.as_bytes().ct_eq(ep.token.as_bytes()))
         });
-    if !valid || !ep.backend.alive() {
+    if !valid {
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer")],
@@ -225,7 +223,7 @@ async fn dispatch(State(ep): State<Arc<Endpoint>>, request: Request) -> Response
         );
     }
     if !ep.backend.alive() {
-        return StatusCode::UNAUTHORIZED.into_response();
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let result = match method.as_str() {
         "server/discover" => {
@@ -265,7 +263,7 @@ async fn dispatch(State(ep): State<Arc<Endpoint>>, request: Request) -> Response
             };
             let output = ep.backend.call(name, arguments).await;
             if !ep.backend.alive() {
-                return StatusCode::UNAUTHORIZED.into_response();
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
             match output {
                 Ok(data) => json!(CallToolResult::structured(data)),
@@ -356,7 +354,7 @@ mod tests {
         );
         let tools =
             json_body(dispatch(state.clone(), request("tools/list", json!({}))).await).await;
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 7);
         let call = request(
             "tools/call",
             json!({"name":"mail_read","arguments":{"item_id":"CaseSensitive"}}),
@@ -422,6 +420,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn worker_shutdown_ends_the_stream_without_revoking_or_completing_it() {
+        let (hub, _queue) = Hub::new();
+        let state = State(Arc::new(Endpoint {
+            token: Zeroizing::new("test".into()),
+            authority: "127.0.0.1:43127".into(),
+            backend: hub.start(),
+        }));
+        let subscribe = || request("events/stream", json!({"name":"mail.received"}));
+        let stream = dispatch(state.clone(), subscribe()).await;
+        assert_eq!(stream.status(), StatusCode::OK);
+        let body = tokio::spawn(to_bytes(stream.into_body(), 128 * 1024));
+        tokio::task::yield_now().await;
+        hub.stop();
+        let data = time::timeout(Duration::from_secs(1), body)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let text = std::str::from_utf8(&data).unwrap();
+        assert!(text.contains("notifications/events/active"));
+        assert!(!text.contains("terminated") && !text.contains("resultType"));
+        assert!(!text.contains("Access revoked"));
+        assert_eq!(
+            dispatch(state, subscribe()).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[tokio::test]
     async fn loopback_stream_heartbeats_and_revocation_close_all_sockets() {
         let (hub, _) = Hub::new();
         let backend = hub.start();
@@ -472,13 +499,17 @@ mod tests {
                     "req-1"
                 );
                 if method == "heartbeat" {
-                    backend.events.publish(json!({
-                        "item_id":"one", "conversation_id":"thread",
-                        "received_at":"2026-12-27T12:00:00Z"
-                    }));
+                    backend.events.test_publish("one");
+                }
+                if method == "terminated" {
+                    assert_eq!(
+                        frame["params"]["error"],
+                        json!({"code":-32024,"message":"Access revoked"})
+                    );
                 }
                 if method == "event" {
                     assert_eq!(frame["params"]["data"]["item_id"], "one");
+                    backend.events.revoke();
                     hub.stop();
                 }
             }

@@ -53,6 +53,11 @@ impl Reader {
         if self.mcp.pending || self.signing_out {
             return;
         }
+        if action == Change::Disable
+            && let Some(listener) = &self.mcp.listener
+        {
+            listener.events.revoke();
+        }
         self.mcp.listener = None;
         // Reserve the port before saving a new opt-in. On automatic restore
         // wait for the saved identity check before opening any socket.
@@ -80,7 +85,12 @@ impl Reader {
             match identity {
                 Some(identity) => auth::change(Some(identity), action, &cancelled),
                 None if action == Change::Disable => Ok(None),
-                None => auth::generate().map(Some),
+                None => auth::generate().map(|token| {
+                    Some(auth::Access {
+                        token,
+                        events: crate::mcp::events::Events::new(),
+                    })
+                }),
             }
         });
         cx.spawn(async move |this, cx| {
@@ -92,11 +102,11 @@ impl Reader {
                 let state = &mut reader.mcp;
                 state.pending = false;
                 match result {
-                    Ok(Some(token)) => {
+                    Ok(Some(access)) => {
                         state.enabled = true;
                         let Some(worker) = &reader.worker else { return };
                         let socket = reserved.map_or_else(Listener::bind, Ok);
-                        match socket.and_then(|s| Listener::launch(worker.hub.clone(), s, token)) {
+                        match socket.and_then(|s| Listener::launch(worker.hub.clone(), s, access)) {
                             Ok(listener) => state.listener = Some(listener),
                             Err(error) => state.notice = error,
                         }
@@ -106,7 +116,14 @@ impl Reader {
                         state.notice =
                             "Stopped. Could not save this change. Retry before restarting.";
                     }
-                    Err(error) => state.notice = error,
+                    Err(error) => {
+                        // A grant with an unreadable journal still needs a
+                        // working Disable control to clear it.
+                        if error == auth::STORAGE {
+                            state.enabled = true;
+                        }
+                        state.notice = error;
+                    }
                 }
                 cx.notify();
             });
@@ -120,6 +137,8 @@ impl Reader {
         let live = state.listener.as_ref().filter(|s| s.running());
         let info = if state.pending {
             "Updating…".to_owned()
+        } else if live.is_some_and(|s| s.events.storage_failed()) {
+            "Events paused · Check local storage".to_owned()
         } else if let Some(server) = live {
             format!(
                 "Running · Connections {} · Watches {}",
@@ -177,7 +196,7 @@ impl Reader {
             .border_t_1().border_color(rgb(self.colors.border)).bg(rgb(self.colors.sidebar))
             .child(heading)
             .child(div().text_color(rgb(self.colors.muted)).child(
-                "Read-only on this computer. AI clients may send mail to their model and keep a copy."));
+                "Local clients can read mail, save attachments to Downloads and share content with their model."));
         if live.is_some() {
             let copy_url =
                 button("mcp-copy-url", "Copy URL").on_click(cx.listener(|this, _, _, cx| {

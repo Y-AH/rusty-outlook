@@ -56,7 +56,13 @@ impl Backend {
                 reply,
             })
             .map_err(|_| "Mailbox busy or disconnected")?;
-        let result = tokio::time::timeout(Duration::from_secs(45), response)
+        // File transfers have a 120-second transport timeout plus identity checks.
+        let seconds = if name == "mail_download_attachment" {
+            180
+        } else {
+            45
+        };
+        let result = tokio::time::timeout(Duration::from_secs(seconds), response)
             .await
             .map_err(|_| "Read timed out")?
             .map_err(|_| "Mailbox disconnected")?;
@@ -89,10 +95,15 @@ impl Hub {
         self.current.lock().unwrap().clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn start(&self) -> Backend {
+        self.start_with(events::Events::new())
+    }
+
+    fn start_with(&self, events: events::Events) -> Backend {
         let backend = Backend {
             requests: self.requests.clone(),
-            events: Arc::new(events::Events::new()),
+            events: Arc::new(events),
             active: Arc::new(AtomicBool::new(true)),
         };
         if let Some(previous) = self.current.lock().unwrap().replace(backend.clone()) {
@@ -127,7 +138,7 @@ impl Listener {
     pub fn launch(
         hub: Hub,
         listener: TcpListener,
-        token: Zeroizing<String>,
+        access: auth::Access,
     ) -> Result<Self, &'static str> {
         const ERROR: &str = "Unable to start the local MCP server";
         listener.set_nonblocking(true).map_err(|_| ERROR)?;
@@ -140,7 +151,8 @@ impl Listener {
             tokio::net::TcpListener::from_std(listener).map_err(|_| ERROR)?
         };
         let (shutdown, stop) = oneshot::channel();
-        let backend = hub.start();
+        let token = access.token;
+        let backend = hub.start_with(access.events);
         let events = backend.events.clone();
         let credential = token.clone();
         let thread = thread::Builder::new()

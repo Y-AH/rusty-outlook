@@ -2,18 +2,24 @@
 //! retains a position, never a private queue of mail or a lock across I/O.
 use axum::response::{IntoResponse, Response, Sse, sse::Event};
 use jiff::Timestamp;
-use serde::Deserialize;
+use outlook_core::{
+    ConversationId,
+    arrivals::{Arrivals, Delivery},
+};
+use outlook_store::{CacheError, CacheResult, EventJournal};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
     convert::Infallible,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::sync::watch;
+use zeroize::Zeroizing;
 
 pub(super) const EXTENSION: &str = "io.modelcontextprotocol/events";
 const NAME: &str = "mail.received";
@@ -37,36 +43,70 @@ pub(super) fn catalogue() -> Value {
     }]})
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 enum Occurrence {
-    Arrival { timestamp: String, data: Value },
+    Arrival {
+        item_id: String,
+        conversation_id: String,
+        received_at: SystemTime,
+        has_attachments: Option<bool>,
+    },
     Gap,
     Error,
 }
 
-struct Window {
-    // Cursors from a different app run, account, or key have no meaning here.
+#[derive(Clone, Serialize, Deserialize)]
+struct History {
     epoch: String,
     head: u64,
-    entries: VecDeque<(Instant, Occurrence)>,
-    subscribers: usize,
-    last_disconnect: Option<Instant>,
-    gaps: usize,
-    closed: bool,
+    entries: VecDeque<(SystemTime, Occurrence)>,
+    // The next inclusive scan floor advances only on a complete scan. Pages
+    // arrive newest first, so received_at alone cannot establish coverage.
+    since: Option<SystemTime>,
+    checked: Option<SystemTime>,
+    received_at: Option<SystemTime>,
+    evicted_through: Option<SystemTime>,
 }
 
-impl Window {
-    fn append(&mut self, event: Occurrence) {
-        if self.closed {
-            return;
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            epoch: format!("{:x}-", Timestamp::now().as_nanosecond()),
+            head: 0,
+            entries: VecDeque::new(),
+            since: None,
+            checked: None,
+            received_at: None,
+            evicted_through: None,
         }
-        if matches!(event, Occurrence::Gap) {
-            self.gaps += 1;
+    }
+}
+
+fn age(created: SystemTime) -> Duration {
+    created.elapsed().unwrap_or_default()
+}
+
+impl History {
+    fn append(&mut self, event: Occurrence) {
+        if let Occurrence::Arrival { received_at, .. } = &event {
+            self.received_at = self.received_at.max(Some(*received_at));
         }
         self.head += 1;
-        self.entries.push_back((Instant::now(), event));
-        if self.entries.len() > LIMIT {
-            self.entries.pop_front();
+        self.entries.push_back((SystemTime::now(), event));
+        if self.entries.len() > LIMIT
+            && let Some((_, Occurrence::Arrival { received_at, .. })) = self.entries.pop_front()
+        {
+            self.evicted_through = self.evicted_through.max(Some(received_at));
         }
+    }
+
+    // An old occurrence is no longer replayable, but its ID can still be
+    // needed for deduplication during the first scan after a long absence.
+    fn can_expire(&self) -> bool {
+        self.entries.front().is_some_and(|(t, event)| {
+            age(*t) >= RETENTION && !matches!(event,
+                Occurrence::Arrival { received_at, .. } if self.since.is_some_and(|s| *received_at >= s))
+        })
     }
 
     fn cursor(&self, position: u64) -> String {
@@ -88,31 +128,97 @@ impl Window {
             .entries
             .iter()
             .rev()
-            .take_while(|(t, _)| t.elapsed() < max_age.min(RETENTION))
+            .take_while(|(t, _)| age(*t) < max_age.min(RETENTION))
             .count();
         let floor = self.head - available as u64;
         (position.max(floor), position < floor)
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    Disconnect,
+    Revoked,
+}
+
+#[derive(Default)]
+struct Window {
+    history: History,
+    subscribers: usize,
+    last_disconnect: Option<Instant>,
+    gaps: usize,
+    end: Option<End>,
+    storage_failed: bool,
+}
+
+pub(crate) struct Recovery {
+    pub arrivals: Arrivals,
+    pub since: Option<SystemTime>,
+    pub checked: Option<SystemTime>,
+}
+
 pub(crate) struct Events {
     window: watch::Sender<Window>,
     pub(super) sockets: AtomicUsize,
+    // Only the mailbox worker writes. Serialize it with close so a late
+    // write cannot recreate a deleted journal after disable or sign-out.
+    journal: Mutex<Option<EventJournal>>,
 }
 
 impl Events {
     pub(crate) fn new() -> Self {
         Self {
-            window: watch::Sender::new(Window {
-                epoch: format!("{:x}-", Timestamp::now().as_nanosecond()),
-                head: 0,
-                entries: VecDeque::new(),
-                subscribers: 0,
-                last_disconnect: None,
-                gaps: 0,
-                closed: false,
-            }),
+            window: watch::Sender::new(Window::default()),
             sockets: AtomicUsize::new(0),
+            journal: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn restore(journal: EventJournal) -> CacheResult<Self> {
+        let mut events = Self::new();
+        if let Some(bytes) = journal.load()? {
+            let history: History =
+                serde_json::from_slice(&bytes).map_err(|_| CacheError::Corrupt)?;
+            if history.entries.len() > LIMIT || history.head < history.entries.len() as u64 {
+                return Err(CacheError::Corrupt);
+            }
+            events.window.send_modify(|w| w.history = history);
+        }
+        events.journal = Mutex::new(Some(journal));
+        Ok(events)
+    }
+
+    pub(crate) fn recovery(&self) -> Recovery {
+        let w = self.window.borrow();
+        let h = &w.history;
+        let mut arrivals = Arrivals::after_eviction(h.evicted_through);
+        for (created, event) in &h.entries {
+            if let Occurrence::Arrival {
+                item_id,
+                conversation_id,
+                received_at,
+                has_attachments,
+            } = event
+                && (age(*created) < RETENTION || h.since.is_some_and(|since| *received_at >= since))
+                && let (Ok(item), Ok(thread)) = (item_id.parse(), conversation_id.parse())
+            {
+                // Recover item references without retaining subjects or content.
+                arrivals.record(
+                    &thread,
+                    "",
+                    &Delivery {
+                        item,
+                        received: *received_at,
+                        has_attachments: *has_attachments,
+                    },
+                    SystemTime::UNIX_EPOCH,
+                );
+            }
+        }
+        Recovery {
+            arrivals,
+            since: h.since,
+            checked: h.checked,
         }
     }
 
@@ -122,64 +228,100 @@ impl Events {
     pub(crate) fn gaps(&self) -> usize {
         self.window.borrow().gaps
     }
+    pub(crate) fn storage_failed(&self) -> bool {
+        self.window.borrow().storage_failed
+    }
     pub(crate) fn connections(&self) -> usize {
         self.sockets.load(Ordering::Relaxed)
     }
     pub(crate) fn watching(&self) -> bool {
         let w = self.window.borrow();
-        !w.closed && (w.subscribers > 0 || w.last_disconnect.is_some_and(|t| t.elapsed() < GRACE))
+        w.end.is_none()
+            && (w.subscribers > 0 || w.last_disconnect.is_some_and(|t| t.elapsed() < GRACE))
     }
 
-    // Release IDs on quiet mailboxes too. Wake a slow consumer only if its
-    // position may now be stale.
-    pub(super) fn expire(&self) {
-        self.window.send_if_modified(|w| {
-            let previous = w.entries.len();
-            while w
-                .entries
-                .front()
-                .is_some_and(|(t, _)| t.elapsed() >= RETENTION)
-            {
-                w.entries.pop_front();
+    // Stage changes outside the watch lock. Subscribers must never see a
+    // cursor before it is durable, even if shutdown interrupts a page.
+    fn commit(&self, update: impl FnOnce(&mut History)) -> bool {
+        let journal = self.journal.lock().unwrap();
+        let mut history = {
+            let w = self.window.borrow();
+            if w.end.is_some() {
+                return false;
             }
-            previous != w.entries.len()
-        });
-    }
-
-    pub(crate) fn publish(&self, data: Value) {
-        // Keep any future mail fields out of unsolicited notifications.
-        let (Some(item), Some(thread), Some(received)) = (
-            data["item_id"].as_str(),
-            data["conversation_id"].as_str(),
-            data["received_at"].as_str(),
-        ) else {
-            self.gap();
-            return;
+            w.history.clone()
         };
-        let mut safe = json!({"item_id":item,"conversation_id":thread,"received_at":received,"folder":"inbox"});
-        if let Some(has) = data["has_attachments"].as_bool() {
-            safe["has_attachments"] = json!(has);
+        let head = history.head;
+        update(&mut history);
+        while history.can_expire() {
+            history.entries.pop_front();
+        }
+        if let Some(journal) = journal.as_ref()
+            && serde_json::to_vec(&history)
+                .map(Zeroizing::new)
+                .ok()
+                .is_none_or(|bytes| journal.save(&bytes).is_err())
+        {
+            self.window.send_modify(|w| w.storage_failed = true);
+            return false;
         }
         self.window.send_modify(|w| {
-            w.append(Occurrence::Arrival {
-                timestamp: Timestamp::now().to_string(),
-                data: safe,
-            })
+            w.storage_failed = false;
+            if head != history.head && matches!(history.entries.back(), Some((_, Occurrence::Gap)))
+            {
+                w.gaps += 1;
+            }
+            w.history = history;
         });
+        true
+    }
+
+    pub(crate) fn expire(&self) {
+        if self.window.borrow().history.can_expire() {
+            self.commit(|_| {});
+        }
+    }
+
+    pub(crate) fn checkpoint(&self, since: SystemTime, checked: Option<SystemTime>) -> bool {
+        self.commit(|h| {
+            h.since = Some(since);
+            h.checked = checked;
+        })
+    }
+
+    pub(crate) fn publish(&self, thread: &ConversationId, delivery: &Delivery) -> bool {
+        self.commit(|h| {
+            h.append(Occurrence::Arrival {
+                item_id: delivery.item.as_str().into(),
+                conversation_id: thread.as_str().into(),
+                received_at: delivery.received,
+                has_attachments: delivery.has_attachments,
+            })
+        })
     }
 
     pub(crate) fn gap(&self) {
-        self.window.send_modify(|w| w.append(Occurrence::Gap));
+        self.commit(|h| h.append(Occurrence::Gap));
     }
     pub(crate) fn error(&self) {
-        self.window.send_modify(|w| w.append(Occurrence::Error));
+        self.commit(|h| h.append(Occurrence::Error));
     }
 
     pub(super) fn close(&self) {
+        self.finish(End::Disconnect);
+    }
+
+    pub(crate) fn revoke(&self) {
+        self.finish(End::Revoked);
+    }
+
+    fn finish(&self, reason: End) {
+        let mut journal = self.journal.lock().unwrap();
         self.window.send_modify(|w| {
-            w.closed = true;
-            w.entries.clear();
+            w.end.get_or_insert(reason);
+            w.history.entries.clear();
         });
+        *journal = None;
     }
 }
 
@@ -227,21 +369,19 @@ impl Subscription {
         let max_age = p.max_age_ms.map(Duration::from_millis).unwrap_or(RETENTION);
         let mut start = Err((-32025, "Subscription limit reached"));
         events.window.send_modify(|w| {
-            if w.closed {
-                start = Err((-32024, "Access revoked"));
+            if let Some(end) = w.end {
+                start = Err(match end {
+                    End::Revoked => (-32024, "Access revoked"),
+                    End::Disconnect => (-32603, "Mailbox disconnected"),
+                });
                 return;
             }
             if w.subscribers >= 16 {
                 return;
             }
-            if w.last_disconnect
-                .take()
-                .is_some_and(|t| t.elapsed() >= GRACE)
-            {
-                w.append(Occurrence::Gap);
-            }
+            w.last_disconnect = None;
             w.subscribers += 1;
-            start = Ok(w.resume(p.cursor.as_deref(), max_age));
+            start = Ok(w.history.resume(p.cursor.as_deref(), max_age));
         });
         let (position, truncated) = start?;
         Ok((
@@ -255,32 +395,56 @@ impl Subscription {
     }
 
     fn active(&self, truncated: bool) -> Value {
-        json!({"cursor":self.events.window.borrow().cursor(self.position),"truncated":truncated,
+        json!({"cursor":self.events.window.borrow().history.cursor(self.position),"truncated":truncated,
             "heartbeatMs":self.heartbeat.as_millis()})
     }
 
     fn next(&mut self) -> Option<(&'static str, Value)> {
         let w = self.events.window.borrow();
-        if w.closed {
+        if w.end == Some(End::Disconnect) {
+            return None;
+        }
+        if w.end == Some(End::Revoked) {
             return Some((
                 "terminated",
                 json!({"error":{"code":-32024,"message":"Access revoked"}}),
             ));
         }
-        let floor = w.head - w.entries.len() as u64;
+        let floor = w.history.head - w.history.entries.len() as u64;
         if self.position < floor {
             self.position = floor;
             drop(w);
             return Some(("active", self.active(true)));
         }
-        let (created, event) = w.entries.get((self.position - floor) as usize)?;
+        let (created, event) = w.history.entries.get((self.position - floor) as usize)?;
         self.position += 1;
-        let cursor = w.cursor(self.position);
+        let cursor = w.history.cursor(self.position);
         Some(match event {
-            Occurrence::Arrival { timestamp, data } if created.elapsed() < RETENTION => (
-                "event",
-                json!({"eventId":cursor,"name":NAME,"timestamp":timestamp,"data":data,"cursor":cursor}),
-            ),
+            Occurrence::Arrival {
+                item_id,
+                conversation_id,
+                received_at,
+                has_attachments,
+            } if age(*created) < RETENTION => {
+                let (Ok(received), Ok(timestamp)) = (
+                    Timestamp::try_from(*received_at),
+                    Timestamp::try_from(*created),
+                ) else {
+                    drop(w);
+                    return Some(("active", self.active(true)));
+                };
+                let mut data = json!({
+                    "item_id":item_id, "conversation_id":conversation_id, "folder":"inbox",
+                    "received_at":received.to_string()
+                });
+                if let Some(has) = has_attachments {
+                    data["has_attachments"] = json!(has);
+                }
+                (
+                    "event",
+                    json!({"eventId":cursor,"name":NAME,"timestamp":timestamp.to_string(),"data":data,"cursor":cursor}),
+                )
+            }
             Occurrence::Error => (
                 "error",
                 json!({"error":{"code":-32603,"message":"Temporary Inbox failure"}}),
@@ -305,13 +469,18 @@ pub(super) fn stream(
         let mut first = Some(("active", sub.active(truncated)));
         let mut deadline = tokio::time::Instant::now() + sub.heartbeat;
         loop {
+            // A transient disconnect has no terminal notification or final
+            // JSON-RPC response. The client can reconnect with its cursor.
+            if sub.events.window.borrow().end == Some(End::Disconnect) {
+                break;
+            }
             let (kind, mut params) = match first.take().or_else(|| sub.next()) {
                 Some(next) => next,
                 None => {
                     if tokio::time::timeout_at(deadline, wake.changed()).await.is_ok() {
                         continue;
                     }
-                    ("heartbeat", json!({"cursor": sub.events.window.borrow().cursor(sub.position)}))
+                    ("heartbeat", json!({"cursor": sub.events.window.borrow().history.cursor(sub.position)}))
                 }
             };
             params["_meta"] = meta.clone();
@@ -335,6 +504,17 @@ mod tests {
     use super::*;
 
     impl Events {
+        pub(crate) fn test_publish(&self, id: &str) {
+            assert!(self.publish(
+                &"thread".parse().unwrap(),
+                &Delivery {
+                    item: id.parse().unwrap(),
+                    received: SystemTime::now(),
+                    has_attachments: Some(false),
+                }
+            ));
+        }
+
         pub(crate) fn test_subscription(
             self: &Arc<Self>,
         ) -> impl Iterator<Item = (&'static str, Value)> + use<> {
@@ -348,12 +528,7 @@ mod tests {
     fn fresh_watch_is_silent_and_replay_is_independent_per_consumer() {
         let events = Arc::new(Events::new());
         assert!(!events.watching());
-        let publish = |item| {
-            events.publish(json!({
-                "item_id":item, "conversation_id":"thread", "received_at":"2026-11-10T00:00:00Z",
-                "subject":"private","body":"private","has_attachments":false
-            }))
-        };
+        let publish = |item| events.test_publish(item);
         publish("old");
         let (mut first, gap) = Subscription::open(events.clone(), json!({"name":NAME})).unwrap();
         assert!(!gap);
@@ -365,7 +540,7 @@ mod tests {
         publish("B");
         let a = first.next().unwrap().1;
         assert_eq!(a["data"]["item_id"], "A");
-        assert!(!a.to_string().contains("private"));
+        assert_eq!(a["data"].as_object().unwrap().len(), 5);
         let b = first.next().unwrap().1;
         assert_ne!(a["eventId"], b["eventId"]);
         assert_eq!(b, second.next().unwrap().1);
@@ -390,8 +565,68 @@ mod tests {
         assert!(!events.watching());
         let (mut resumed, _) =
             Subscription::open(events.clone(), json!({"name":NAME,"cursor":b["cursor"]})).unwrap();
-        assert_eq!(resumed.next().unwrap().1["truncated"], true);
-        assert_eq!(events.gaps(), 1);
+        assert!(resumed.next().is_none());
+        assert_eq!(events.gaps(), 0);
+    }
+
+    #[test]
+    fn restart_preserves_cursors_event_ids_age_and_recent_delivery_metadata() {
+        let tmp = tempfile::tempdir().unwrap();
+        let open = || {
+            Arc::new(
+                Events::restore(EventJournal::at(tmp.path().join("events"), [2; 32]).unwrap())
+                    .unwrap(),
+            )
+        };
+        let events = open();
+        let since = SystemTime::now() - RETENTION * 3;
+        assert!(events.checkpoint(since, None));
+        let (mut watch, _) = Subscription::open(events.clone(), json!({"name":NAME})).unwrap();
+        let start = watch.active(false)["cursor"].clone();
+        events.test_publish("first");
+        let first = watch.next().unwrap().1;
+        events.test_publish("second");
+        let second = watch.next().unwrap().1;
+        events.close();
+        assert!(watch.next().is_none());
+
+        let restored = open();
+        let (mut replay, gap) =
+            Subscription::open(restored.clone(), json!({"name":NAME,"cursor":start})).unwrap();
+        assert!(!gap);
+        assert_eq!(replay.next().unwrap().1, first);
+        assert_eq!(replay.next().unwrap().1, second);
+        assert!(replay.next().is_none());
+        let (mut resumed, gap) = Subscription::open(
+            restored.clone(),
+            json!({"name":NAME,"cursor":first["cursor"]}),
+        )
+        .unwrap();
+        assert!(!gap);
+        assert_eq!(resumed.next().unwrap().1, second);
+        assert!(resumed.next().is_none());
+        let newest = restored.window.borrow().history.received_at.unwrap();
+        assert_eq!(
+            Timestamp::try_from(newest).unwrap().to_string(),
+            second["data"]["received_at"]
+        );
+        assert!(restored.commit(|h| h.entries[0].0 = SystemTime::now() - RETENTION));
+        restored.close();
+
+        let later = open();
+        let (mut resumed, gap) =
+            Subscription::open(later.clone(), json!({"name":NAME,"cursor":start})).unwrap();
+        assert!(gap);
+        assert_eq!(resumed.next().unwrap().1, second);
+        assert!(
+            later
+                .recovery()
+                .arrivals
+                .conversation(&"first".parse().unwrap())
+                .is_some()
+        );
+        assert!(later.checkpoint(SystemTime::now(), Some(SystemTime::now())));
+        assert_eq!(later.window.borrow().history.entries.len(), 1);
     }
 
     #[test]
@@ -420,6 +655,7 @@ mod tests {
         assert!(expired.next().is_none());
         events.gap();
         assert_eq!(expired.next().unwrap().1["truncated"], true);
+        events.revoke();
         events.close();
         assert_eq!(watch.next().unwrap().0, "terminated");
         assert!(!events.watching());
@@ -447,9 +683,9 @@ mod tests {
         events.error();
         events
             .window
-            .send_modify(|w| w.entries[0].0 = Instant::now() - RETENTION);
+            .send_modify(|w| w.history.entries[0].0 = SystemTime::now() - RETENTION);
         events.expire();
-        assert!(events.window.borrow().entries.is_empty());
+        assert!(events.window.borrow().history.entries.is_empty());
         assert_eq!(subscription.next().unwrap().1["truncated"], true);
         let (mut resumed, gap) =
             Subscription::open(events.clone(), json!({"name":NAME, "cursor":cursor})).unwrap();
@@ -457,7 +693,7 @@ mod tests {
         assert!(resumed.next().is_none());
         events.close();
         events.error();
-        assert!(events.window.borrow().entries.is_empty());
+        assert!(events.window.borrow().history.entries.is_empty());
         assert!(Subscription::open(events.clone(), json!({"name":NAME})).is_err());
     }
 }

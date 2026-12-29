@@ -709,7 +709,7 @@ pub(crate) fn details(item: &Value) -> outlook_core::MessageDetails {
                 .take(100)
                 .filter_map(|a| {
                     Some(outlook_core::Attachment {
-                        id: (a["__type"] == "FileAttachment:#Exchange")
+                        id: (a["__type"] == "FileAttachment:#Exchange" && !protected(a))
                             .then(|| id(&a["AttachmentId"]).ok())
                             .flatten(),
                         content_type: a["ContentType"].as_str().map(String::from),

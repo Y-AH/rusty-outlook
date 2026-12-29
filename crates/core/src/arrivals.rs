@@ -35,13 +35,23 @@ struct Receipt {
 }
 
 impl Arrivals {
-    pub fn expire(&mut self, now: Instant) {
-        while self
-            .recent
-            .front()
-            .is_some_and(|r| now.duration_since(r.observed) >= Duration::from_secs(3600))
-        {
-            self.evict();
+    pub fn after_eviction(evicted_through: Option<SystemTime>) -> Self {
+        Self {
+            evicted_through,
+            ..Self::default()
+        }
+    }
+
+    /// Keep identifiers in the unscanned interval across a long disconnect.
+    /// Never move the coverage floor just because wall time elapsed.
+    pub fn expire(&mut self, now: Instant, since: Option<SystemTime>) {
+        while let Some(receipt) = self.recent.front() {
+            if now.duration_since(receipt.observed) < Duration::from_secs(3600)
+                || since.is_some_and(|floor| receipt.received >= floor)
+            {
+                break;
+            }
+            self.recent.pop_front();
         }
     }
 
@@ -146,9 +156,12 @@ mod tests {
         assert!(log.record(&"B".parse().unwrap(), "", &message("M3", 10), since));
         assert!(!log.record(&thread, "", &message("moved", 1), since));
         let after = Instant::now();
-        log.expire(after + Duration::from_secs(61));
+        log.expire(after + Duration::from_secs(61), None);
         assert_eq!(log.subject(&thread), Some("Reply"));
-        log.expire(after + Duration::from_secs(3600));
+        log.expire(after + Duration::from_secs(3600), Some(since));
+        assert!(!log.record(&thread, "", &message("M2", 8), since));
+        assert_eq!(log.earliest_scan(), None);
+        log.expire(after + Duration::from_secs(3600), None);
         assert_eq!(log.subject(&thread), None);
     }
 }

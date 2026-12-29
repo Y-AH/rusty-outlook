@@ -78,6 +78,47 @@ mailbox reuses its token. A real watch starts at subscription time and
 checks the Inbox about every 30 seconds. See the [delivery limits and
 recovery contract](../contracts/mcp.md#inbox-events).
 
+## Resume a watch
+
+Leave MCP enabled when closing Rusty Outlook. Reopen the app and complete
+sign-in if prompted. An active OpenCode automation can reconnect with its
+saved cursor. The same verified mailbox keeps its token and checks the
+Inbox for deliveries during the outage. The first watch after upgrading
+establishes the initial baseline. Mail from before that baseline requires
+a manual Inbox check.
+
+If an older build already paused the automation, resume it in OpenCode
+once the server is available. Check `mail_status` for the connection,
+`watcher.last_checked`, subscriptions and any gaps. A new subscription
+without a cursor starts at the current event position. See the
+[recovery limits](../contracts/mcp.md#restart-and-recovery).
+
+**Disable MCP** explicitly revokes active watches. Disabling, regenerating
+the token, switching mailboxes or signing out locally clears replay
+history. An expired Outlook session alone keeps that history.
+
+## Download an attachment
+
+In the MCP demo, ask OpenCode to save the notes attached to **Field guide
+proofs**. The following Code Mode example selects one synthetic file.
+
+```js
+const outlook = tools["rusty-outlook"]
+const message = await outlook.mail_read({ item_id: "p1" })
+const file = message.attachments.find(a => a.name === "proof-notes.txt")
+if (!file?.downloadable) throw new Error("File unavailable")
+const saved = await outlook.mail_download_attachment({
+  item_id: message.item_id,
+  attachment_id: file.attachment_id
+})
+console.log(saved.path, saved.size)
+```
+
+Expect a 48-byte text file in a new private directory under Downloads.
+For live mail, choose the intended file from the message and approve the
+download only when requested. Treat filenames and contents as untrusted.
+Remove saved copies when finished. A sign-out leaves these files in place.
+
 ## Troubleshooting
 
 - If the port is occupied, resolve the conflict before enabling. Keep the
@@ -87,6 +128,12 @@ recovery contract](../contracts/mcp.md#inbox-events).
   the OpenCode server with the new value.
 - For missing events check the modern protocol, watch permission, stream
   status and last sync. After a gap reconcile using the Inbox list.
+- If `event_storage_failed` is true, check local storage and permissions.
+  Delivery retries automatically. If Settings reports unreadable history,
+  disabling and re-enabling resets it. Reconcile the Inbox after a reset.
 - For limited results check the reported scope, read capability and freshness.
   Reconnect through the desktop. Never open or edit the cache or vault manually.
+- If a download fails, check `mail_status`, the 25 MiB limit and free space
+  in Downloads. Re-read the item to get current IDs. A file without a unique
+  supported attachment ID cannot be saved.
 - Disable the toggle to end access. Sign out locally to forget the binding.

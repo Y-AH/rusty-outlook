@@ -74,9 +74,13 @@ event; responses and new events stay local.
 ## Connect OpenCode
 
 Try `cargo run --locked -- --demo mcp` and choose **Account → Enable MCP**.
-While the desktop is running, OpenCode can read mail and subscribe to
-`mail.received` for new Inbox messages, including replies. The demo simulates
-one arrival. Access is off by default and limited to this computer.
+While the desktop is running, OpenCode can read mail, subscribe to
+`mail.received` for Inbox arrivals including replies, and explicitly
+[save attachments](docs/operations/mcp.md#download-an-attachment) up to
+25 MiB each. Downloads stay on this computer after the app closes.
+A live watch can [resume after restart or sign-in](docs/operations/mcp.md#resume-a-watch)
+using encrypted delivery metadata. The demo simulates one arrival and
+keeps its events in memory. Access is off by default.
 
 The [setup guide](docs/operations/mcp.md) covers the token, OpenCode
 configuration and a one-shot automation. Review the [read and event
