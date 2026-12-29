@@ -27,8 +27,9 @@ pub(crate) const OWA_SCOPE: &str =
     "https://outlook.office.com/.default openid profile offline_access";
 pub(crate) const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-const ACCESS_LEEWAY_SECS: i64 = 300;
-const REFRESH_LEEWAY_SECS: i64 = 60;
+const RENEWAL_LEEWAY_SECS: i64 = 300;
+const MIN_REFRESH_LIFE_SECS: i64 = 60;
+const EARLY_RETRY_SECS: i64 = 120;
 const DEFAULT_REFRESH_TTL_SECS: i64 = 86_400;
 const AUTH_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_SILENT_HOPS: usize = 5;
@@ -257,6 +258,7 @@ impl OAuthClient {
                     .unwrap_or(DEFAULT_REFRESH_TTL_SECS)
                     .max(0),
             ),
+            early_refresh_after: 0,
             anchor_mailbox,
             owa_session_id: Some(uuid::Uuid::new_v4().to_string()),
             client_version: None,
@@ -303,7 +305,14 @@ impl OAuthClient {
             state.refresh_token = rt;
         }
         if let Some(rt_exp) = reply.refresh_token_expires_in {
-            state.refresh_expires_at = now.saturating_add(rt_exp.max(0));
+            // Rotation inherits the SPA grant's fixed deadline. Only a new
+            // authorization code can start another window.
+            state.refresh_expires_at = state
+                .refresh_expires_at
+                .min(now.saturating_add(rt_exp.max(0)));
+        }
+        if now.saturating_add(RENEWAL_LEEWAY_SECS) >= state.refresh_expires_at {
+            state.early_refresh_after = state.refresh_expires_at;
         }
         Ok(())
     }
@@ -398,6 +407,7 @@ impl OAuthClient {
         state.access_expires_at = fresh.access_expires_at;
         state.refresh_token = std::mem::take(&mut fresh.refresh_token);
         state.refresh_expires_at = fresh.refresh_expires_at;
+        state.early_refresh_after = fresh.early_refresh_after;
         if state.tenant_id.is_none() {
             state.tenant_id = fresh.tenant_id.take();
         }
@@ -407,8 +417,7 @@ impl OAuthClient {
         Ok(())
     }
 
-    /// Ensure `state.access_token` is valid. Returns `Ok(true)` if the state was
-    /// refreshed and should be persisted back to the encrypted vault.
+    /// Returns true when credentials or the renewal schedule need saving.
     pub(crate) async fn ensure_access_token(
         &self,
         http: &Client,
@@ -416,17 +425,30 @@ impl OAuthClient {
         force: bool,
         now: i64,
     ) -> Result<bool> {
-        if !force
-            && !state.access_token.is_empty()
-            && now.saturating_add(ACCESS_LEEWAY_SECS) < state.access_expires_at
-        {
+        let horizon = now.saturating_add(RENEWAL_LEEWAY_SECS);
+        let needs_access =
+            force || state.access_token.is_empty() || horizon >= state.access_expires_at;
+        let can_refresh = !state.refresh_token.is_empty()
+            && now.saturating_add(MIN_REFRESH_LIFE_SECS) < state.refresh_expires_at;
+        let refresh_due =
+            can_refresh && horizon >= state.refresh_expires_at && now >= state.early_refresh_after;
+        if !needs_access && !refresh_due {
             return Ok(false);
         }
-        if !state.refresh_token.is_empty()
-            && now.saturating_add(REFRESH_LEEWAY_SECS) < state.refresh_expires_at
-        {
+        if can_refresh {
             match self.refresh(http, state, now).await {
                 Ok(()) => return Ok(true),
+                // A speculative refresh must not make a usable access token
+                // depend on the token endpoint. Mandatory renewals and forced
+                // retries after a service rejection always bypass this delay.
+                Err(Error::Offline | Error::Http(429)) if !needs_access => {
+                    state.early_refresh_after = now.saturating_add(EARLY_RETRY_SECS);
+                    return Ok(true);
+                }
+                Err(Error::InteractionRequired | Error::Expired) if !needs_access => {
+                    state.early_refresh_after = state.refresh_expires_at;
+                    return Ok(true);
+                }
                 Err(Error::InteractionRequired) => (),
                 Err(err) => return Err(err),
             }
@@ -525,6 +547,188 @@ mod tests {
             recorded
         });
         (base, handle)
+    }
+
+    // A pre-upgrade vault from a grant where access outlives refresh.
+    fn renewal_fixture(base: String, now: i64) -> (OAuthClient, Client, VaultState) {
+        let oauth = OAuthClient {
+            login_origin: base,
+            ..OAuthClient::default()
+        };
+        let http = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let state = serde_json::from_value(serde_json::json!({
+            "origin": DEFAULT_OUTLOOK_ORIGIN,
+            "access_token": "access",
+            "access_expires_at": now + 90_071,
+            "refresh_token": "refresh",
+            "refresh_expires_at": now + 86_400,
+        }))
+        .unwrap();
+        (oauth, http, state)
+    }
+
+    #[tokio::test]
+    async fn refresh_first_rotates_once_and_keeps_the_original_spa_deadline_across_restart() {
+        let now = 1_800_000_000;
+        let body = r#"{"access_token":"new","refresh_token":"rotated","expires_in":3600,"refresh_token_expires_in":86400}"#;
+        let (base, requests) = spawn_mock(vec![(
+            "200 OK",
+            format!("Content-Length: {}\r\n\r\n{body}", body.len()),
+        )])
+        .await;
+        let (oauth, http, mut state) = renewal_fixture(base, now);
+        let deadline = state.refresh_expires_at;
+        let due = deadline - RENEWAL_LEEWAY_SECS;
+        assert!(
+            !oauth
+                .ensure_access_token(&http, &mut state, false, due - 1)
+                .await
+                .unwrap()
+        );
+        assert!(
+            oauth
+                .ensure_access_token(&http, &mut state, false, due)
+                .await
+                .unwrap()
+        );
+        assert_eq!(state.access_token, "new");
+        assert_eq!(state.refresh_token, "rotated");
+        assert_eq!(state.access_expires_at, due + 3600);
+        assert_eq!(state.refresh_expires_at, deadline);
+        assert!(requests.await.unwrap()[0].contains("grant_type=refresh_token"));
+
+        let mut restored: VaultState =
+            serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        for t in [due + 1, due + 120, deadline, deadline + 1] {
+            assert!(
+                !oauth
+                    .ensure_access_token(&http, &mut restored, false, t)
+                    .await
+                    .unwrap()
+            );
+        }
+        assert_eq!(
+            oauth
+                .ensure_access_token(&http, &mut restored, false, due + 3600)
+                .await,
+            Err(Error::InteractionRequired)
+        );
+    }
+
+    #[tokio::test]
+    async fn early_refresh_backs_off_and_forced_renewal_still_uses_the_rotated_token() {
+        let now = 1_800_000_000;
+        let body = r#"{"access_token":"new","refresh_token":"rotated","expires_in":3600,"refresh_token_expires_in":125}"#;
+        let (base, requests) = spawn_mock(vec![
+            ("429 Too Many Requests", "Content-Length: 0\r\n\r\n".into()),
+            (
+                "200 OK",
+                format!("Content-Length: {}\r\n\r\n{body}", body.len()),
+            ),
+            ("400 Bad Request", "Content-Length: 0\r\n\r\n".into()),
+        ])
+        .await;
+        let (oauth, http, mut state) = renewal_fixture(base, now);
+        let deadline = state.refresh_expires_at;
+        let due = deadline - RENEWAL_LEEWAY_SECS;
+        assert!(
+            oauth
+                .ensure_access_token(&http, &mut state, false, due)
+                .await
+                .unwrap()
+        );
+        assert_eq!(state.access_token, "access");
+        assert!(
+            !oauth
+                .ensure_access_token(&http, &mut state, false, due + 5)
+                .await
+                .unwrap()
+        );
+        let retry = due + EARLY_RETRY_SECS;
+        assert!(
+            oauth
+                .ensure_access_token(&http, &mut state, false, retry)
+                .await
+                .unwrap()
+        );
+        assert_eq!(state.refresh_expires_at, retry + 125);
+        assert!(state.refresh_expires_at < deadline);
+        assert_eq!(state.access_token, "new");
+        assert_eq!(
+            oauth
+                .ensure_access_token(&http, &mut state, true, retry + 1)
+                .await,
+            Err(Error::Expired)
+        );
+        assert!(requests.await.unwrap()[2].contains("refresh_token=rotated"));
+    }
+
+    #[tokio::test]
+    async fn unusable_refresh_does_not_end_healthy_access_or_hide_mandatory_sign_in() {
+        let now = 1_800_000_000;
+        let body = r#"{"error":"invalid_grant"}"#;
+        let (base, requests) = spawn_mock(vec![(
+            "400 Bad Request",
+            format!("Content-Length: {}\r\n\r\n{body}", body.len()),
+        )])
+        .await;
+        let (oauth, http, mut state) = renewal_fixture(base, now);
+        let mut resumed = state.clone();
+        let deadline = state.refresh_expires_at;
+        let due = deadline - RENEWAL_LEEWAY_SECS;
+        assert!(
+            oauth
+                .ensure_access_token(&http, &mut state, false, due)
+                .await
+                .unwrap()
+        );
+        assert_eq!(requests.await.unwrap().len(), 1);
+        assert_eq!(state.access_token, "access");
+        assert!(
+            !oauth
+                .ensure_access_token(&http, &mut state, false, due + 1)
+                .await
+                .unwrap()
+        );
+        for t in [deadline - MIN_REFRESH_LIFE_SECS, deadline + 1] {
+            assert!(
+                !oauth
+                    .ensure_access_token(&http, &mut resumed, false, t)
+                    .await
+                    .unwrap()
+            );
+        }
+        let access_due = state.access_expires_at - RENEWAL_LEEWAY_SECS;
+        assert_eq!(
+            oauth
+                .ensure_access_token(&http, &mut state, false, access_due)
+                .await,
+            Err(Error::InteractionRequired)
+        );
+    }
+
+    #[tokio::test]
+    async fn early_refresh_respects_an_explicit_access_denial() {
+        let now = 1_800_000_000;
+        let body = r#"{"error":"access_denied"}"#;
+        let (base, requests) = spawn_mock(vec![(
+            "403 Forbidden",
+            format!("Content-Length: {}\r\n\r\n{body}", body.len()),
+        )])
+        .await;
+        let (oauth, http, mut state) = renewal_fixture(base, now);
+        let due = state.refresh_expires_at - RENEWAL_LEEWAY_SECS;
+        assert_eq!(
+            oauth
+                .ensure_access_token(&http, &mut state, false, due)
+                .await,
+            Err(Error::AccessDenied)
+        );
+        assert_eq!(requests.await.unwrap().len(), 1);
     }
 
     #[test]
@@ -667,6 +871,7 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(state.refresh_token, "rt-2");
+        assert_eq!(state.refresh_expires_at, now + 86_400);
 
         // Refresh returns invalid_grant and no login cookie -> InteractionRequired.
         assert_eq!(
@@ -738,6 +943,7 @@ mod tests {
             host_only: true,
         });
         // Simulate past 24h refresh expiry -> Tier-2 silent renewal kicks in.
+        state.early_refresh_after = state.refresh_expires_at;
         assert!(
             oauth2
                 .ensure_access_token(&http, &mut state, false, now + 90_000)
@@ -746,6 +952,8 @@ mod tests {
         );
         server2.await.unwrap();
         assert_eq!(state.refresh_token, "rt-3");
+        assert_eq!(state.refresh_expires_at, now + 90_000 + 86_400);
+        assert_eq!(state.early_refresh_after, 0);
         assert!(
             state
                 .cookies

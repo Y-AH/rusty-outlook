@@ -92,9 +92,11 @@ URL and Entra cookies over a private CDP pipe, and exits immediately while
 deleting the temporary profile. Local sign-out (`--sign-out`) deletes the
 vault file, removes the keyring key and removes any legacy managed profile.
 
-The native transport uses a 20-second request timeout (30 seconds for
-`StartupData` and attachment downloads) with cooperative cancellation.
-Reads retry once after a forced `grant_type=refresh_token` or silent
-`authorize?prompt=none` renewal on HTTP 401; writes never auto-retry.
+The native transport checks the [earlier token deadline](../contracts/outlook-web.md#native-token-renewal)
+at startup and before sending requests, including the idle identity check.
+An HTTP 401 on a read can trigger forced renewal and one retry. Writes
+never auto-retry. Request timeouts are 20 seconds for
+ordinary operations, 30 seconds for `StartupData` and 120 seconds for
+attachment transfers, with cooperative cancellation.
 GPUI requests a refresh every 90 seconds when idle. See the
 [runbook](runbook.md#check-normal-startup) before connecting.

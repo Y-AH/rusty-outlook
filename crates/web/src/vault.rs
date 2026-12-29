@@ -51,6 +51,10 @@ pub(crate) struct VaultState {
     pub access_expires_at: i64,
     pub refresh_token: String,
     pub refresh_expires_at: i64,
+    /// Suppress repeated optional refreshes in the same fixed SPA window.
+    /// Older vaults have no pending cooldown.
+    #[serde(default)]
+    pub early_refresh_after: i64,
     pub anchor_mailbox: Option<String>,
     pub owa_session_id: Option<String>,
     pub client_version: Option<String>,
@@ -605,6 +609,7 @@ mod tests {
             access_expires_at: 1_800_000_000,
             refresh_token: "synthetic-refresh-token".into(),
             refresh_expires_at: 1_800_086_400,
+            early_refresh_after: 0,
             anchor_mailbox: Some("smtp:alex@example.invalid".into()),
             owa_session_id: Some("11111111-1111-1111-1111-111111111111".into()),
             client_version: Some("20261211008.07".into()),

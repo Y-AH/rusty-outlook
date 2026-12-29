@@ -150,6 +150,14 @@ operation, an identity mismatch or an unsupported response. Never delete
 a profile to recover a failed refresh. If sign-in stalls, close the app
 and wait for its owned browser to exit before another attempt.
 
+When sign-in recurs near a day boundary, check the
+[renewal rules](../contracts/outlook-web.md#native-token-renewal). The
+refresh deadline survives rotation. A closed or suspended app can miss
+the early renewal window. Complete Microsoft's prompts when required.
+To exercise both expiry orders without signing in, run
+`cargo test --locked -p outlook-web auth::tests` and
+`cargo test --locked -p outlook-web http::tests` against local fixtures.
+
 ### Browser check without an account
 
 ```bash

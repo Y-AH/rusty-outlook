@@ -382,6 +382,29 @@ inspected.
   downloads, and live acceptance of Rust's TLS/HTTP2 stack remain to be
   verified live under [ADR 0016](../adr/0016-native-rust-http-and-token-vault.md).
 
+## Native token renewal
+
+Use the remaining lifetimes of the current pair. Either token can expire
+first. At startup and before requests, including the idle identity check,
+the [OAuth client](../../crates/web/src/auth.rs) looks five minutes ahead.
+It uses the refresh grant only with more than one minute left to redeem it.
+When the refresh deadline comes first, renew once within that window even
+while access is healthy. Save the rotated pair and the next eligible
+attempt together in the encrypted vault.
+
+Microsoft documents a [fixed SPA refresh window](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens).
+A rotation can shorten the stored deadline or preserve it. A fresh code
+grant starts a new window. When a code response omits the refresh lifetime,
+assume 24 hours. A missing lifetime on rotation preserves the prior deadline.
+
+An optional attempt that encounters a network outage, server failure or
+rate limit backs off for two minutes. A rejected or expired refresh grant
+does not by itself end usable access. Explicit access denial still stops
+the operation. When access is due or Outlook rejects a read, ignore the
+optional cooldown. If the refresh grant is unavailable or requires
+interaction, try silent authorization under [ADR 0016](../adr/0016-native-rust-http-and-token-vault.md).
+Microsoft can still require interactive sign-in.
+
 ## Reading the evidence
 
 **Observed** means a complete request or response was present in a capture.

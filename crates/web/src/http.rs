@@ -839,6 +839,11 @@ mod tests {
                 "refresh_token_expires_in": 86400
             })
             .to_string();
+            let early_json = json!({
+                "access_token": "early-access-token",
+                "refresh_token": "last-refresh-token",
+                "expires_in": 3600
+            }).to_string();
             let labels_json = json!({
                 "value": [{
                     "Id": "11111111-1111-1111-1111-111111111111",
@@ -866,6 +871,7 @@ mod tests {
                 // 8: GetItem -> 200 (protected item stripped)
                 // 9: StartupData verify -> 200
                 // 10: GetFileAttachment -> 200 binary
+                // 11–13: proactive renewal, identity check, check after vault reload
                 let replies = vec![
                     format!("HTTP/1.1 200 OK\r\nContent-Type: application/x-javascript\r\nSet-Cookie: OWAAppIdType=1; Path=/; HttpOnly\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{startup_json}", startup_json.len()),
                     "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
@@ -877,6 +883,9 @@ mod tests {
                     format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{items_json}", items_json.len()),
                     format!("HTTP/1.1 200 OK\r\nContent-Type: application/x-javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{startup_json}", startup_json.len()),
                     "HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=\"a.bin\"\r\nContent-Length: 3\r\nConnection: close\r\n\r\n\x00\x01\x02".into(),
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{early_json}", early_json.len()),
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{startup_json}", startup_json.len()),
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{startup_json}", startup_json.len()),
                 ];
                 for reply in replies {
                     let (mut stream, _) = listener.accept().await.unwrap();
@@ -902,6 +911,7 @@ mod tests {
             access_expires_at: now + 3600,
             refresh_token: "initial-refresh-token".into(),
             refresh_expires_at: now + 86400,
+            early_refresh_after: 0,
             anchor_mailbox: Some("smtp:alex@example.invalid".into()),
             owa_session_id: Some("11111111-1111-1111-1111-111111111111".into()),
             client_version: Some("20261211008.07".into()),
@@ -957,8 +967,25 @@ mod tests {
         assert_eq!(persisted.refresh_token, "rotated-refresh-token");
         assert!(persisted.cookies.iter().any(|c| c.name == "OWAAppIdType"));
 
+        // The idle identity check must rotate before the earlier refresh
+        // deadline and save enough state to avoid repeating it on restart.
+        let deadline = now_unix() + 240;
+        service.transport.state.refresh_expires_at = deadline;
+        service.verify().unwrap();
+        let saved = service.transport.vault.load().unwrap().unwrap();
+        assert_eq!(saved.refresh_token, "last-refresh-token");
+        assert_eq!(saved.refresh_expires_at, deadline);
+        assert_eq!(saved.early_refresh_after, deadline);
+        service.transport.state = saved;
+        service.verify().unwrap();
+
         let seen = service.transport.rt.block_on(server).unwrap();
-        assert_eq!(seen.len(), 10);
+        assert_eq!(seen.len(), 13);
+        assert!(seen[10].contains("refresh_token=rotated-refresh-token"));
+        for check in &seen[11..] {
+            assert!(check.contains("authorization: Bearer early-access-token"));
+            assert!(check.contains("action: StartupData"));
+        }
         assert!(seen[0].contains("authorization: Bearer initial-access-token"));
         assert!(seen[0].contains("action: StartupData"));
         // After StartupData set OWAAppIdType=1, FindConversation sent it!
@@ -1039,6 +1066,7 @@ mod tests {
             access_expires_at: now + 3600,
             refresh_token: "rt".into(),
             refresh_expires_at: now + 86400,
+            early_refresh_after: 0,
             anchor_mailbox: None,
             owa_session_id: None,
             client_version: None,

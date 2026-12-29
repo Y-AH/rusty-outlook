@@ -291,3 +291,26 @@ Both Clippy configurations, formatting, 153 workspace tests and the two
 demos passed. The ignored Chromium and Secret Service tests passed in
 isolation. Live Outlook expiry, actual offline deliveries and recovery
 with a real mailbox remain unverified.
+
+## Earlier token renewal — 2026-12-29
+
+The [December 21 observation](contracts/outlook-web.md#oauth2-pkce-and-token-lifecycle-on-2026-12-21)
+shows access outliving the refresh grant. On December 29, a read-only
+comparison of saved deadlines showed access expiring first. While the
+previously installed build continued running, the access deadline moved
+forward and the remaining refresh window kept shrinking. Both orders
+need coverage. These observations do not establish why a previous
+sign-in prompt appeared.
+
+Implemented [renewal based on both deadlines](contracts/outlook-web.md#native-token-renewal)
+in the working tree based on `9f6eff4`. Local OAuth and HTTP tests cover
+access first, refresh first, unchanged and shortened refresh windows,
+a missing lifetime, old vaults, backoff, denial and silent reauthorization.
+An idle identity check against a local service rotated the pair and saved
+the schedule in an encrypted test vault. Reloading it avoided a duplicate
+request. Forced read renewal and the single-attempt write check passed.
+
+Formatting, both Clippy configurations, 157 workspace tests, both demos
+and the separately isolated Chromium and Secret Service tests passed.
+The updated schedule and silent renewal beyond the original grant still
+need live verification.
