@@ -384,6 +384,9 @@ inspected.
 
 ## Native token renewal
 
+Normal startup tries the saved session. Choosing **Sign in** starts
+interactive authorization even when the vault contains a usable token.
+
 Use the remaining lifetimes of the current pair. Either token can expire
 first. At startup and before requests, including the idle identity check,
 the [OAuth client](../../crates/web/src/auth.rs) looks five minutes ahead.
@@ -400,8 +403,12 @@ assume 24 hours. A missing lifetime on rotation preserves the prior deadline.
 An optional attempt that encounters a network outage, server failure or
 rate limit backs off for two minutes. A rejected or expired refresh grant
 does not by itself end usable access. Explicit access denial still stops
-the operation. When access is due or Outlook rejects a read, ignore the
-optional cooldown. If the refresh grant is unavailable or requires
+the operation. When access is due or Outlook returns HTTP 401 or 440 on
+a read, ignore the optional cooldown. Retry the read at most once after
+successful renewal. If renewal requires sign-in, preserve the original
+status for the caller. Never replay a write.
+
+If the refresh grant is unavailable or requires
 interaction, try silent authorization under [ADR 0016](../adr/0016-native-rust-http-and-token-vault.md).
 Microsoft can still require interactive sign-in.
 

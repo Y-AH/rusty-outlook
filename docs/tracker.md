@@ -314,3 +314,11 @@ Formatting, both Clippy configurations, 157 workspace tests, both demos
 and the separately isolated Chromium and Secret Service tests passed.
 The updated schedule and silent renewal beyond the original grant still
 need live verification.
+
+## Explicit sign-in and HTTP 440 — 2026-12-31
+
+Reviewed the [interactive sign-in path](contracts/outlook-web.md#native-token-renewal).
+Explicit sign-in starts browser authorization directly. Normal startup
+still checks the vault. In a disposable copy of the HTTP fixtures, replacing
+401 with 440 verified forced renewal and one retry for a read, and a single
+attempt for a write. No live sign-in or mailbox operation was requested.

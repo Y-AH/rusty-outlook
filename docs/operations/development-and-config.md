@@ -94,7 +94,7 @@ vault file, removes the keyring key and removes any legacy managed profile.
 
 The native transport checks the [earlier token deadline](../contracts/outlook-web.md#native-token-renewal)
 at startup and before sending requests, including the idle identity check.
-An HTTP 401 on a read can trigger forced renewal and one retry. Writes
+HTTP 401 or 440 on a read can trigger forced renewal and one retry. Writes
 never auto-retry. Request timeouts are 20 seconds for
 ordinary operations, 30 seconds for `StartupData` and 120 seconds for
 attachment transfers, with cooperative cancellation.

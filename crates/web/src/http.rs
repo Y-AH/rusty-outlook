@@ -114,43 +114,41 @@ impl HttpTransport<SystemKeyring> {
         let oauth = OAuthClient::default();
         let mut vault = Vault::open()?;
 
-        let mut loaded = match vault.load() {
-            Ok(state) => state,
-            Err(Error::Expired) => None,
-            Err(err) => return Err(err),
-        };
+        if !interactive {
+            let mut loaded = match vault.load() {
+                Ok(state) => state,
+                Err(Error::Expired) => None,
+                Err(err) => return Err(err),
+            };
 
-        if let Some(mut state) = loaded.take() {
-            let ensure = rt.block_on(with_cancel(
-                &cancelled,
-                oauth.ensure_access_token(&http, &mut state, false, now_unix()),
-            ));
-            match ensure {
-                Ok(changed) => {
-                    if changed {
-                        vault.save(&state)?;
+            if let Some(mut state) = loaded.take() {
+                let ensure = rt.block_on(with_cancel(
+                    &cancelled,
+                    oauth.ensure_access_token(&http, &mut state, false, now_unix()),
+                ));
+                match ensure {
+                    Ok(changed) => {
+                        if changed {
+                            vault.save(&state)?;
+                        }
+                        return Ok(Self {
+                            rt,
+                            http,
+                            oauth,
+                            vault,
+                            state,
+                            cancelled,
+                            #[cfg(test)]
+                            allow_loopback: false,
+                        });
                     }
-                    return Ok(Self {
-                        rt,
-                        http,
-                        oauth,
-                        vault,
-                        state,
-                        cancelled,
-                        #[cfg(test)]
-                        allow_loopback: false,
-                    });
-                }
-                Err(Error::InteractionRequired | Error::Expired) => {
-                    if !interactive {
+                    Err(Error::InteractionRequired | Error::Expired) => {
                         return Err(Error::InteractionRequired);
                     }
+                    Err(err) => return Err(err),
                 }
-                Err(err) => return Err(err),
             }
-        }
 
-        if !interactive {
             return Err(Error::InteractionRequired);
         }
 
@@ -367,7 +365,7 @@ impl<K: KeyStore> HttpTransport<K> {
                 }
             }
 
-            if code == 401 && retry_on_401 && attempt == 0 {
+            if matches!(code, 401 | 440) && retry_on_401 && attempt == 0 {
                 attempt += 1;
                 let renewed = self.rt.block_on(with_cancel(
                     &self.cancelled,
@@ -380,7 +378,7 @@ impl<K: KeyStore> HttpTransport<K> {
                         continue;
                     }
                     Err(Error::InteractionRequired) => {
-                        check(401)?;
+                        check(code)?;
                         return Err(Error::Expired);
                     }
                     Err(err) => return Err(err),
